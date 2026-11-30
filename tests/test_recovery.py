@@ -55,6 +55,15 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual([item["type"] for item in run.events],
                          ["baseline_captured", "attempt_finished", "plan_ready"])
 
+    def test_planning_failure_returns_durable_run_identity(self):
+        class Runtime:
+            async def plan(inner, run_id, request, config, baseline):
+                raise RuntimeError("synthetic unavailable")
+        run = asyncio.run(start_run(self.repo, "change file", self.config, store=self.store,
+                                    runtime_root=self.private, runtime=Runtime()))
+        self.assertEqual(run_state(run), "needs_attention")
+        self.assertEqual(self.store.read_run(run.run_id).run_id, run.run_id)
+
     def test_pause_cancel_are_durable_and_idempotent(self):
         run = self._start()
         approve_run(run.run_id, run.events[-1]["approval_hash"], store=self.store)

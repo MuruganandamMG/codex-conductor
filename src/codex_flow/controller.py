@@ -85,16 +85,28 @@ async def start_run(repo: Path, request: str, config: RunConfig, *, store: Store
     storage = _store(store, runtime_root)
     run = storage.create_run(config, request)
     manager = workspace_manager or WorkspaceManager(runtime_root or storage.path.parent)
-    baseline = manager.capture_baseline(repo, run.run_id)
+    try:
+        baseline = manager.capture_baseline(repo, run.run_id)
+    except Exception as error:
+        return storage.transition(run.run_id, run.version, {"type": "needs_attention", "reason": "baseline-capture-failed",
+                                                        "detail": str(error)[:1000]})
     run = storage.transition(run.run_id, run.version, {"type": "baseline_captured", "baseline": baseline.baseline,
                                                         "repository_identity": baseline.repository_identity})
-    if plan is None and planner is not None:
-        plan = await planner(request, config)
-    elif plan is None:
-        if runtime is None:
-            from .runtime import create_runtime
-            runtime = create_runtime(storage, runtime_root or storage.path.parent)
-        plan = await runtime.plan(run.run_id, request, config, baseline)
+    try:
+        if plan is None and planner is not None:
+            plan = await planner(request, config)
+        elif plan is None:
+            if runtime is None:
+                from .runtime import create_runtime
+                runtime = create_runtime(storage, runtime_root or storage.path.parent)
+            plan = await runtime.plan(run.run_id, request, config, baseline)
+    except Exception as error:
+        run = storage.read_run(run.run_id)
+        if run_state(run) == "needs_attention":
+            return run
+        return storage.transition(run.run_id, run.version, {"type": "needs_attention", "reason": "planning-failed",
+                                                        "category": type(error).__name__,
+                                                        "detail": str(error)[:1000]})
     run = storage.read_run(run.run_id)
     if plan is None:
         return storage.transition(run.run_id, run.version, {"type": "planning_required"})
