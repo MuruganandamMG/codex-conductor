@@ -98,6 +98,11 @@ class ControllerTest(unittest.TestCase):
         recovered = reconcile_run(run.run_id, store=WorkerStore(self.store), process_stopped=lambda pid, created: False)
         self.assertEqual(run_state(recovered), "needs_attention")
 
+    def test_failed_is_terminal(self):
+        run = self._start()
+        failed = self.store.transition(run.run_id, run.version, {"type": "failed", "reason": "fixture"})
+        self.assertEqual(run_state(failed), "failed")
+
     def test_attempt_is_charged_before_runner(self):
         run = self._start()
         approve_run(run.run_id, run.events[-1]["approval_hash"], store=self.store)

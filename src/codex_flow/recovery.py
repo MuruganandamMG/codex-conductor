@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 
-TERMINAL = frozenset({"completed", "cancelled", "needs_attention"})
+TERMINAL = frozenset({"completed", "cancelled", "needs_attention", "failed"})
 
 
 def run_state(run: Any) -> str:
