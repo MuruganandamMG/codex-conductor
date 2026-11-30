@@ -305,7 +305,7 @@ async def run_stage(spec: AttemptSpec, context: ContextBundle) -> AttemptResult:
         # The owned runner enforces the remaining deadline and retains the
         # process identity and partial logs even on an execution timeout.
         result = await run_process(argv, spec.cwd, context.prompt, remaining, spec.artifact_dir,
-                                   env=env, cancel_event=context.cancel_event)
+                                   env=env, cancel_event=context.cancel_event, on_spawn=context.on_spawn)
         return _read_result(result, spec, context, name, schema)
     except Unavailable as error:
         category = str(error)

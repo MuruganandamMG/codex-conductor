@@ -32,6 +32,28 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, "completed", result)
         self.assertEqual(json.loads(result.stdout_path.read_bytes()), [args, "こんにちは\n", str(self.root)])
 
+    async def test_spawn_callback_runs_before_prompt_input(self):
+        seen = []
+        def record(identity):
+            seen.append(identity)
+            self.assertFalse((self.root / "stdout.log").stat().st_size)
+        result = await run_process([sys.executable, str(FIXTURE), "echo"], self.root,
+                                   "prompt text", 8, self.root, env=self.env, on_spawn=record)
+        self.assertEqual(result.outcome, "completed")
+        self.assertEqual(seen, [result.identity])
+        self.assertEqual(json.loads(result.stdout_path.read_bytes())[1], "prompt text")
+
+    async def test_spawn_record_failure_sends_no_prompt_and_stops_job(self):
+        seen = []
+        def fail(identity):
+            seen.append(identity)
+            raise OSError("simulated durable identity write failure")
+        result = await run_process([sys.executable, str(FIXTURE), "echo"], self.root,
+                                   "never send this", 8, self.root, env=self.env, on_spawn=fail)
+        self.assertEqual(result.error, "spawn-record-failed")
+        self.assertEqual(seen, [result.identity])
+        self.assertNotIn(b"never send this", result.stdout_path.read_bytes())
+
     async def test_both_streams_drain_concurrently(self):
         result = await self.run_fixture("noise")
         self.assertEqual(result.exit_code, 0)

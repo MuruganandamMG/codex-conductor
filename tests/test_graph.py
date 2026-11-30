@@ -31,6 +31,8 @@ class GraphTest(unittest.TestCase):
         self.assertEqual(ready_tasks(graph, Run(({"type": "task_reserved", "task_id": "a"},
                                                  {"type": "task_finished", "task_id": "a"}))), ["z"])
         self.assertEqual(ready_tasks(graph, Run(({"type": "task_integrated", "task_id": "a"},))), ["b", "z"])
+        self.assertEqual(ready_tasks(graph, Run(({"type": "task_integrated", "task_id": "a",
+                                                  "invalidated_tasks": ["b"]},))), ["z"])
 
     def test_reject_invalid_graph(self):
         graph = plan((task("a", ("b",)), task("b", ("a",))))

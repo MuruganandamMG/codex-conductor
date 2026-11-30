@@ -128,10 +128,22 @@ def _active(run: object) -> set[str]:
     return active
 
 
+def _invalidated(run: object) -> set[str]:
+    invalidated: set[str] = set()
+    for event in getattr(run, "events", ()):
+        if event.get("type") == "task_integrated":
+            invalidated.update(item for item in event.get("invalidated_tasks", ()) if isinstance(item, str))
+        elif event.get("type") == "dependent_invalidated" and isinstance(event.get("task_id"), str):
+            invalidated.add(event["task_id"])
+        elif event.get("type") == "dependent_rebased" and isinstance(event.get("task_id"), str):
+            invalidated.discard(event["task_id"])
+    return invalidated
+
+
 def ready_tasks(plan: Plan, run: object) -> list[str]:
     """Only integrated prerequisites make a leaf ready."""
     tasks = {task.id: task for task in plan.tasks}
-    integrated, active = _integrated(run), _active(run)
+    integrated, active, invalidated = _integrated(run), _active(run), _invalidated(run)
     children: dict[str, list[str]] = {task_id: [] for task_id in tasks}
     for task in plan.tasks:
         for dependency in task.dependencies:
@@ -141,4 +153,4 @@ def ready_tasks(plan: Plan, run: object) -> list[str]:
     for task_id in reversed(order):
         lengths[task_id] = 1 + max((lengths[child] for child in children[task_id]), default=0)
     return [task.id for task in sorted(plan.tasks, key=lambda task: (-lengths[task.id], -task.priority, task.id))
-            if task.id not in integrated | active and set(task.dependencies).issubset(integrated)]
+            if task.id not in integrated | active | invalidated and set(task.dependencies).issubset(integrated)]

@@ -150,6 +150,7 @@ class ContextBundle:
     # Transient inputs; persist only the controller-generated attempt spec.
     env: Mapping[str, str] = field(repr=False)
     cancel_event: "asyncio.Event | None" = field(default=None, repr=False)
+    on_spawn: "object | None" = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

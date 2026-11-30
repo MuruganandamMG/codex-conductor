@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 import io
+import inspect
 import math
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ from .contracts import AttemptResult
 
 MAX_STREAM_BYTES = 32 * 1024 * 1024
 _CHUNK = 65536
-_CHECK_BASE = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TMP", "TEMP"}
+_CHECK_BASE = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TMP", "TEMP"}
 
 
 class _LogLimit(Exception):
@@ -115,7 +116,7 @@ def _send(stream, data):
 
 
 async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
-                   stdout, stderr, limit, exchange=None):
+                   stdout, stderr, limit, exchange=None, on_spawn=None):
     attempt_id = str(uuid4())
     if type(timeout_s) not in (int, float) or not 0 < timeout_s < math.inf:
         return AttemptResult(attempt_id, None, "failed", "invalid-timeout")
@@ -136,6 +137,13 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
     status = None
     error = "process-identity-unavailable" if child.identity.creation_filetime is None else None
     try:
+        if error is None and on_spawn is not None:
+            try:
+                recorded = on_spawn(child.identity)
+                if inspect.isawaitable(recorded):
+                    await recorded
+            except Exception:
+                error = "spawn-record-failed"
         if error is None:
             io_tasks.append(loop.run_in_executor(workers, _drain, child.stderr, stderr, limit))
             if exchange is None:
@@ -191,7 +199,7 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
 
 async def run_process(argv: list[str], cwd: Path, stdin_text: str | None, timeout_s: int,
                       artifact_dir: Path, *, env: dict[str, str],
-                      cancel_event: asyncio.Event | None = None) -> AttemptResult:
+                      cancel_event: asyncio.Event | None = None, on_spawn=None) -> AttemptResult:
     stdout_path, stderr_path = artifact_dir / "stdout.log", artifact_dir / "stderr.log"
     with ExitStack() as stack:
         try:
@@ -201,7 +209,7 @@ async def run_process(argv: list[str], cwd: Path, stdin_text: str | None, timeou
             return AttemptResult(str(uuid4()), None, "failed", "artifact-io")
         data = stdin_text.encode("utf-8") if stdin_text is not None else b""
         result = await _execute(argv, cwd, data, timeout_s, env=env, cancel_event=cancel_event,
-                                stdout=stdout, stderr=stderr, limit=MAX_STREAM_BYTES)
+                                stdout=stdout, stderr=stderr, limit=MAX_STREAM_BYTES, on_spawn=on_spawn)
         return replace(result, stdout_path=stdout_path, stderr_path=stderr_path)
 
 
