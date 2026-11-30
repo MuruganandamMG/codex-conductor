@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from uuid import uuid4
 
 from .contracts import ProcessIdentity
 
@@ -108,7 +109,13 @@ class OwnedProcess:
         # Persistent handles use their own stack. A partial initialization closes
         # the job as well, terminating any child already created inside it.
         with ExitStack() as persistent, ExitStack() as setup:
-            self.job = _check(_create_job(None, None))
+            job_name = "Local\\CodexFlow-" + uuid4().hex
+            C.set_last_error(0)
+            self.job = _check(_create_job(None, job_name))
+            if C.get_last_error() == 183:
+                _close(self.job)
+                self.job = None
+                raise OSError("Job name collision")
             persistent.callback(self.close_job)
             limits = _ExtendedLimit()
             limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, no breakaway
@@ -159,7 +166,7 @@ class OwnedProcess:
                 creation_time = times[0].value
             except OSError:
                 creation_time = None
-            self.identity = ProcessIdentity(info.pid, creation_time)
+            self.identity = ProcessIdentity(info.pid, creation_time, job_name)
             self._resources = persistent.pop_all()
 
     def poll(self) -> int | None:

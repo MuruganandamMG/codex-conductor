@@ -361,20 +361,64 @@ async def advance_run(run_id: str, *, store: Store | None = None, runtime_root: 
     storage = _store(store, runtime_root)
     with storage.claim_run(run_id):
         run = await apply_control_requests(run_id, store=storage)
+        if run_state(run) not in ("cancelled", "completed", "failed", "cancelling"):
+            plan, expected = _planned(run)
+            if not _current_approval_inputs(run):
+                raise ApprovalRequired("Instructions, skills or policy changed after approval")
+            approved = latest_event(run, "approved")
+            if approved is None or approved.get("approval_hash") != expected:
+                raise ApprovalRequired("Current plan needs matching approval")
+            last_plan = max(index for index, event in enumerate(run.events) if event.get("type") == "plan_ready")
+            last_approval = max(index for index, event in enumerate(run.events) if event.get("type") == "approved")
+            if last_approval < last_plan:
+                raise ApprovalRequired("Current revision needs renewed approval")
+        if resume:
+            # Reconciliation is mandatory before any resumed dispatch. A missing
+            # positive process proof is deliberately treated as unresolved.
+            from .recovery import owned_job_stopped
+            workers = storage.list_workers(run_id)
+            identities = {(item["identity"].pid, item["identity"].creation_filetime): item["identity"] for item in workers}
+            run = reconcile_run(run_id, store=storage, runtime_root=runtime_root,
+                                process_stopped=lambda pid, created: (pid, created) in identities and
+                                owned_job_stopped(identities[(pid, created)]))
+            if storage.list_workers(run_id):
+                return run
+            if run_state(run) == "cancelling":
+                return await apply_control_requests(run_id, store=storage,
+                                                    cancel_owned=lambda: asyncio.sleep(0, result=True))
+            attention = latest_event(run, "needs_attention")
+            if (workers and run_state(run) == "needs_attention" and attention is not None
+                    and attention.get("reason") == "owned-worker-unresolved"):
+                run = storage.transition(run_id, run.version, {"type": "running", "reason": "owned-worker-stop-confirmed"})
+            events = run.events
+            pending = {event["intent_id"] for event in events if event.get("type") == "integration_intent"}
+            pending -= {event["intent_id"] for event in events if event.get("type") in
+                        ("task_integrated", "integration_needs_attention") and event.get("intent_id")}
+            if pending:
+                if runtime is None or not hasattr(runtime, "reconcile_pending"):
+                    if run_state(run) != "needs_attention":
+                        run = storage.transition(run_id, run.version, {"type": "needs_attention", "reason": "integration-reconciliation-required"})
+                    return run
+                await runtime.reconcile_pending(run_id)
+                run = storage.read_run(run_id)
+                done = {event.get("intent_id") for event in run.events if event.get("type") == "task_integrated"}
+                if not pending <= done:
+                    if run_state(run) != "needs_attention":
+                        run = storage.transition(run_id, run.version, {"type": "needs_attention", "reason": "integration-reconciliation-unresolved"})
+                    return run
+            if run_state(run) == "needs_attention":
+                attention = latest_event(run, "needs_attention")
+                if (attention is None or attention.get("reason") not in ("criteria-not-verified", "final-checks-not-verified")
+                        or runtime is None or not hasattr(runtime, "resume_manual")):
+                    return run
+                # The runtime checks the existing candidate and evidence before
+                # changing state; no generic needs-attention bypass is allowed.
+                await runtime.resume_manual(run_id, attention.get("task_id"))
+                return storage.read_run(run_id)
         if run_state(run) == "paused" and resume:
             run = storage.transition(run_id, run.version, {"type": "running", "reason": "explicit-resume"})
         if run_state(run) in TERMINAL | {"paused", "cancelling"}:
             return run
-        plan, expected = _planned(run)
-        if not _current_approval_inputs(run):
-            raise ApprovalRequired("Instructions, skills or policy changed after approval")
-        approved = latest_event(run, "approved")
-        if approved is None or approved.get("approval_hash") != expected:
-            raise ApprovalRequired("Current plan needs matching approval")
-        last_plan = max(index for index, event in enumerate(run.events) if event.get("type") == "plan_ready")
-        last_approval = max(index for index, event in enumerate(run.events) if event.get("type") == "approved")
-        if last_approval < last_plan:
-            raise ApprovalRequired("Current revision needs renewed approval")
         if run_state(run) not in ("approved", "running"):
             raise RunNotReady("Run cannot advance from its current state")
         if run_state(run) == "approved":
@@ -385,6 +429,9 @@ async def advance_run(run_id: str, *, store: Store | None = None, runtime_root: 
             if runtime is None:
                 from .runtime import create_runtime
                 runtime = create_runtime(storage, runtime_root or storage.path.parent)
+            if hasattr(runtime, "advance"):
+                await runtime.advance(run_id)
+                return storage.read_run(run_id)
             dispatch = runtime.dispatch
         async def guarded_dispatch(target_run: str, task_id: str) -> None:
             if attempt_factory is None:

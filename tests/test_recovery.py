@@ -113,6 +113,53 @@ class ControllerTest(unittest.TestCase):
         recovered = reconcile_run(run.run_id, store=WorkerStore(self.store), process_stopped=lambda pid, created: False)
         self.assertEqual(run_state(recovered), "needs_attention")
 
+    def test_named_owned_job_requires_exact_stopped_process(self):
+        import os
+        import sys
+        if os.name != "nt": self.skipTest("Windows job ownership")
+        from dataclasses import replace
+        from codex_flow.recovery import owned_job_stopped
+        from codex_flow.windows_job import OwnedProcess
+        child = OwnedProcess([sys.executable, "-c", "import time; time.sleep(60)"], self.repo, dict(os.environ))
+        try:
+            identity = child.identity
+            self.assertIsNotNone(identity.creation_filetime)
+            self.assertFalse(owned_job_stopped(identity))
+            self.assertFalse(owned_job_stopped(replace(identity, job_name=None)))
+            child.stop_tree()
+        finally:
+            child.close()
+        import time
+        deadline = time.monotonic() + 5
+        while not owned_job_stopped(identity) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(owned_job_stopped(identity))
+
+    def test_hard_killed_controller_releases_named_job(self):
+        import json, os, subprocess, sys, time
+        if os.name != "nt": self.skipTest("Windows job ownership")
+        from codex_flow.recovery import owned_job_stopped
+        record = self.parent / "identity.json"
+        script = ("import json,os,sys,time; from dataclasses import asdict; "
+                  "from codex_flow.windows_job import OwnedProcess; "
+                  "p=OwnedProcess([sys.executable,'-c','import time;time.sleep(60)'],os.getcwd(),dict(os.environ)); "
+                  "open(sys.argv[1],'w').write(json.dumps(asdict(p.identity))); time.sleep(60)")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        controller = subprocess.Popen([sys.executable, "-c", script, str(record)], env=env)
+        try:
+            deadline = time.monotonic() + 10
+            while not record.exists() and time.monotonic() < deadline: time.sleep(0.05)
+            identity = ProcessIdentity(**json.loads(record.read_text()))
+            self.assertFalse(owned_job_stopped(identity))
+            controller.kill()
+            controller.wait(timeout=5)
+            deadline = time.monotonic() + 5
+            while not owned_job_stopped(identity) and time.monotonic() < deadline: time.sleep(0.05)
+            self.assertTrue(owned_job_stopped(identity))
+        finally:
+            if controller.poll() is None: controller.kill(); controller.wait()
+
     def test_failed_is_terminal(self):
         run = self._start()
         failed = self.store.transition(run.run_id, run.version, {"type": "failed", "reason": "fixture"})

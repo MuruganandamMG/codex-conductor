@@ -178,7 +178,7 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
         elif args.command == "revise":
             run = controller.revise_run(args.run_id, args.config, store=storage)
         elif args.command == "resume":
-            if run_state(run) in ("awaiting_approval", "completed", "cancelled", "failed", "needs_attention"):
+            if run_state(run) in ("awaiting_approval", "completed", "cancelled", "failed"):
                 _print(_summary(run))
                 return _exit(run)
             if dispatch is None and attempt_factory is None and runtime is None:

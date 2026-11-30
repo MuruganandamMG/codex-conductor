@@ -157,6 +157,56 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2, output)
         self.assertIs(factory.call_args.kwargs["workspace_manager"], self.manager)
 
+    def test_resume_manual_attention_invokes_candidate_continuation_only(self):
+        run, approval = self.start()
+        self.call(["approve", run, "--plan-hash", approval])
+        current = self.store.read_run(run)
+        current = self.store.transition(run, current.version, {"type": "running"})
+        self.store.transition(run, current.version, {"type": "needs_attention", "reason": "criteria-not-verified", "task_id": "a"})
+        calls = []
+        class Runtime:
+            async def resume_manual(inner, run_id, task_id):
+                calls.append((run_id, task_id))
+                # Stale or missing acceptance must remain blocked.
+            async def advance(inner, run_id):
+                raise AssertionError("must not dispatch without current acceptance")
+        code, output = self.call(["resume", run], runtime=Runtime())
+        self.assertEqual(code, 3, output)
+        self.assertEqual(calls, [(run, "a")])
+        self.assertEqual(self.store.read_run(run).events[-1]["type"], "needs_attention")
+
+    def test_resume_blocks_unresolved_owned_worker_and_reconciles_intent(self):
+        from codex_flow.contracts import ProcessIdentity
+        from uuid import uuid4
+        run, approval = self.start()
+        self.call(["approve", run, "--plan-hash", approval])
+        current = self.store.read_run(run)
+        current = self.store.transition(run, current.version, {"type": "running"})
+        attempt = str(uuid4())
+        worker = {"attempt_id": attempt, "identity": ProcessIdentity(12345, 67890)}
+        class Runtime:
+            async def advance(inner, run_id):
+                raise AssertionError("unresolved writer must block dispatch")
+        with patch.object(self.store, "list_workers", return_value=(worker,)):
+            code, output = self.call(["resume", run], runtime=Runtime())
+        self.assertEqual(code, 3, output)
+        self.assertEqual(self.store.read_run(run).events[-1]["reason"], "owned-worker-unresolved")
+
+        run2, approval2 = self.start()
+        self.call(["approve", run2, "--plan-hash", approval2])
+        current = self.store.read_run(run2)
+        current = self.store.transition(run2, current.version, {"type": "running"})
+        self.store.transition(run2, current.version, {"type": "integration_intent", "intent_id": "intent"})
+        calls = []
+        class Reconciler:
+            async def reconcile_pending(inner, run_id):
+                calls.append(run_id)
+                current = self.store.read_run(run_id)
+                self.store.transition(run_id, current.version, {"type": "task_integrated", "intent_id": "intent", "task_id": "a"})
+            async def advance(inner, run_id): calls.append("advance")
+        self.call(["resume", run2], runtime=Reconciler())
+        self.assertEqual(calls, [run2, "advance"])
+
     def test_doctor_is_read_only_without_live_and_config_command_retained(self):
         from codex_flow.contracts import CapabilityReport
         with patch("codex_flow.cli.load_config", return_value=self.config), patch("codex_flow.cli.probe_environment") as probe:

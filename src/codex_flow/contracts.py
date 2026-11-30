@@ -115,6 +115,7 @@ class ProcessIdentity:
     pid: int
     # Windows FILETIME from the process handle. Never use a PID alone for recovery.
     creation_filetime: int | None
+    job_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
