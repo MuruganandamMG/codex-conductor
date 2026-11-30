@@ -80,8 +80,25 @@ def _dump(path, value):
 
 
 class WorkspaceManager:
-    def __init__(self, runtime_root: Path):
+    def __init__(self, runtime_root: Path, *, checkout_root: Path | None = None):
         self.root = _safe_path(runtime_root)
+        self.checkout_root = _safe_path(checkout_root) if checkout_root is not None else None
+        if self.checkout_root is not None and (self.checkout_root.is_relative_to(self.root) or self.root.is_relative_to(self.checkout_root)):
+            raise WorkspaceError("Private metadata and ordinary checkout roots must be separate")
+
+    def _checkout_run(self, run_id):
+        run = self._run(run_id)
+        layout = run / "checkout-layout.json"
+        configured = self.checkout_root
+        if layout.exists():
+            data = json.loads(layout.read_text(encoding="utf-8"))
+            if data.get("schema") != 1:
+                raise WorkspaceError("Unsupported checkout ownership layout")
+            recorded = _safe_path(Path(data["checkout_root"]))
+            if configured is not None and recorded != configured:
+                raise WorkspaceError("Checkout root differs from retained ownership layout")
+            configured = recorded
+        return _safe_path((configured or self.root) / "runs" / run_id)
 
     def _run(self, run_id):
         try:
@@ -283,9 +300,12 @@ class WorkspaceManager:
 
     def capture_baseline(self, repo: Path, run_id: str) -> Workspace:
         run = self._run(run_id)
+        checkout = self._checkout_run(run_id)
         repo = self._validate_repo(repo)
         if self.root.is_relative_to(repo) or repo.is_relative_to(self.root):
             raise WorkspaceError("Runtime root and source repository must be separate directories")
+        if checkout.is_relative_to(repo) or repo.is_relative_to(checkout):
+            raise WorkspaceError("Owned checkouts and source repository must be separate")
         with self._lock(repo):
             state = run / "integration.json"
             if state.exists():
@@ -294,6 +314,8 @@ class WorkspaceManager:
                     raise WorkspaceError("Run is already bound to another repository")
                 self._owned(workspace)
                 return workspace
+            if self.checkout_root is not None:
+                _dump(run / "checkout-layout.json", {"schema": 1, "checkout_root": str(self.checkout_root)})
             journal = run / "capture.json"
             if journal.exists():
                 data = json.loads(journal.read_text())
@@ -317,7 +339,7 @@ class WorkspaceManager:
                 raise WorkspaceError("Managed baseline ref has conflicting ownership")
             _git(repo, "update-ref", ref, baseline)
             identity = hashlib.sha256(str(Path(_text(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()).encode()).hexdigest()
-            workspace = Workspace(run / "integration", repo, identity, run_id, baseline, ref, None, None,
+            workspace = Workspace(checkout / "integration", repo, identity, run_id, baseline, ref, None, None,
                                   excluded_inputs=excluded)
             return self._materialize(workspace, state)
 
@@ -342,7 +364,7 @@ class WorkspaceManager:
                     raise WorkspaceError("Worker already belongs to a different dependency head")
                 self._owned(workspace)
                 return workspace
-            workspace = Workspace(run / "workers" / task.id, baseline.repository, baseline.repository_identity,
+            workspace = Workspace(self._checkout_run(run_id) / "workers" / task.id, baseline.repository, baseline.repository_identity,
                                   run_id, baseline.baseline, f"refs/codex-flow/{run_id}/workers/{task.id}", task.id,
                                   integration_head, excluded_inputs=baseline.excluded_inputs)
             journal = run / ("worker-" + task.id + ".pending.json")
@@ -359,8 +381,9 @@ class WorkspaceManager:
         run = self._run(workspace.run_id)
         if workspace.worker_task and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", workspace.worker_task):
             raise WorkspaceError("Invalid workspace task identity")
-        expected = run / "workers" / workspace.worker_task if workspace.worker_task else run / "integration"
-        if _safe_path(workspace.root) != expected or not expected.is_relative_to(self.root):
+        checkout = self._checkout_run(workspace.run_id)
+        expected = checkout / "workers" / workspace.worker_task if workspace.worker_task else checkout / "integration"
+        if _safe_path(workspace.root) != expected:
             raise WorkspaceError("Operation requires an identity-checked owned workspace")
         state = run / ("worker-" + workspace.worker_task + ".json" if workspace.worker_task else "integration.json")
         if not state.exists() or self._load(state) != workspace:
@@ -438,7 +461,8 @@ class WorkspaceManager:
 
 # Lazy default: importing never creates or accesses the user runtime directory.
 def _default():
-    return WorkspaceManager(Path(os.environ.get("CODEX_FLOW_RUNTIME_ROOT", str(Path.home() / ".codex-flow"))))
+    return WorkspaceManager(Path(os.environ.get("CODEX_FLOW_RUNTIME_ROOT", str(Path.home() / ".codex-flow" / "state"))),
+                            checkout_root=Path.home() / ".codex-flow" / "worktrees")
 
 
 def capture_baseline(repo: Path, run_id: str) -> Workspace:

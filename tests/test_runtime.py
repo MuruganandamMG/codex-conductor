@@ -198,3 +198,27 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.events[-1]['reason'],'interrupted-worker-result-uncertain')
         self.assertEqual((worker.root/'file.txt').read_bytes(),b'partial uncertain output')
         self.assertEqual(len(self.calls),2)
+
+class ExternalLayoutTest(unittest.TestCase):
+    def test_checkout_paths_are_external_metadata_private_and_reload_is_bound(self):
+        from uuid import uuid4
+        from codex_flow.workspace import WorkspaceError
+        with tempfile.TemporaryDirectory() as folder:
+            parent=Path(folder).resolve()
+            repo=repository(parent/'source')
+            state=parent/'private-state'
+            Store(state/'store.db')
+            checkout=parent/'ordinary-checkouts'
+            manager=WorkspaceManager(state,checkout_root=checkout)
+            run_id=str(uuid4())
+            integration=manager.capture_baseline(repo,run_id)
+            worker=manager.create_worker(run_id,TaskSpec('leaf','Fixture'),integration.baseline)
+            self.assertTrue(integration.root.is_relative_to(checkout))
+            self.assertTrue(worker.root.is_relative_to(checkout))
+            self.assertFalse(worker.root.is_relative_to(state))
+            self.assertTrue((state/'runs'/run_id/'worker-leaf.json').exists())
+            reloaded=WorkspaceManager(state)
+            self.assertEqual(reloaded.fingerprint(worker),manager.fingerprint(worker))
+            with self.assertRaises(WorkspaceError):
+                WorkspaceManager(state,checkout_root=parent/'other').fingerprint(worker)
+            self.assertEqual(git(repo,'status','--porcelain=v1'),b'')

@@ -31,10 +31,13 @@ class RuntimeUnavailable(RuntimeError): pass
 
 class Runtime:
     def __init__(self, store, runtime_root, *, workspace_manager=None, runner=run_stage,
-                 reporter=probe_environment, env=None, skill_paths=None):
+                 reporter=probe_environment, env=None, skill_paths=None, checkout_root=None):
         self.store=store
         self.root=Path(runtime_root)
-        self.workspace_manager=workspace_manager or WorkspaceManager(self.root)
+        self.workspace_manager=workspace_manager or WorkspaceManager(self.root,
+            checkout_root=Path(checkout_root) if checkout_root is not None else self.root.parent/'worktrees')
+        if checkout_root is not None and workspace_manager is not None and workspace_manager.checkout_root!=Path(checkout_root).absolute():
+            raise ValueError('Injected workspace manager and checkout root disagree')
         self.runner=runner
         self.reporter=reporter
         self.check_env=dict(os.environ if env is None else env)
@@ -93,6 +96,11 @@ class Runtime:
 
     async def _stopped(self,run_id):
         return not self.store.list_workers(run_id)
+
+    async def _control_gate(self,run_id):
+        from .controller import apply_control_requests
+        await apply_control_requests(run_id,store=self.store,cancel_owned=lambda:self._stopped(run_id))
+        return run_state(self.store.read_run(run_id))=='running'
 
     async def _selection(self,run_id,task,role,workspace):
         run=self.store.read_run(run_id)
@@ -188,14 +196,31 @@ class Runtime:
         artifact_root=self.root/'check-artifacts'
         ensure_private_root(artifact_root)
         checks=plan.checks if task is None else tuple(check for check in plan.checks if check.id in task.check_ids)
-        evidence=await run_checks(tuple(checks),workspace,run_id,approved_checks=plan.checks,artifact_root=artifact_root,
-                                  env=self.check_env,fingerprint_fn=self.workspace_manager.fingerprint,resource_root=self.root)
+        cancellation=asyncio.Event()
+        async def watch_controls():
+            while not cancellation.is_set():
+                if any(item.applied_at is None and item.action in ('pause','cancel') for item in self.store.list_control_requests(run_id)):
+                    cancellation.set()
+                    return
+                await asyncio.sleep(.05)
+        watcher=asyncio.create_task(watch_controls())
+        try:
+            evidence=await run_checks(tuple(checks),workspace,run_id,approved_checks=plan.checks,artifact_root=artifact_root,
+                                      env=self.check_env,fingerprint_fn=self.workspace_manager.fingerprint,resource_root=self.root,
+                                      cancel_event=cancellation)
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher,return_exceptions=True)
         fingerprint=self.workspace_manager.fingerprint(workspace)
         manual={event['criterion_id']:event['candidate_fingerprint'] for event in self.store.read_run(run_id).events
                 if event.get('type')=='manual_acceptance' and event.get('actor')=='human' and event.get('evidence_ref')}
         status=criteria_status(plan,evidence,manual,fingerprint)
         self._append(run_id,{'type':'checks_recorded','phase':phase,'task_id':None if task is None else task.id,
                              'candidate_fingerprint':fingerprint,'evidence':canonical_data(evidence),'status':status})
+        if cancellation.is_set():
+            from .controller import apply_control_requests
+            await apply_control_requests(run_id,store=self.store,cancel_owned=lambda:self._stopped(run_id))
+            raise RuntimeUnavailable('Checks interrupted by user control')
         relevant=task.criterion_ids if task is not None else tuple(item.id for item in plan.criteria)
         passed=all(status[identity] in ('verified','human-accepted') for identity in relevant)
         return passed,evidence,status
@@ -255,12 +280,14 @@ class Runtime:
                 feedback='Repair these candidate-bound independent review findings:\n'+json.dumps(canonical_data(review.findings),sort_keys=True)
                 continue
             async def combined(candidate):
+                if not await self._control_gate(run_id): return False
                 accepted={event['task_id'] for event in self.store.read_run(run_id).events if event.get('type')=='task_integrated'}|{task_id}
                 applicable=[item for item in plan.tasks if item.id in accepted]
                 aggregate=replace(task,criterion_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.criterion_ids)),
                                   check_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.check_ids)))
                 passed,_,_=await self._checks(run_id,candidate,plan,task=aggregate,phase='combined')
-                return passed
+                return passed and await self._control_gate(run_id)
+            if not await self._control_gate(run_id): return
             result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,
                                           combined_check=combined,plan=plan)
             if result.status!='integrated': self._append(run_id,{'type':'needs_attention','reason':result.reason,'task_id':task_id})
@@ -376,12 +403,14 @@ class Runtime:
             return SimpleNamespace(status='needs_attention')
         commit=commit or self.workspace_manager.checkpoint(worker,'accepted existing task '+task_id)
         async def combined(candidate):
+            if not await self._control_gate(run_id): return False
             accepted={event['task_id'] for event in self.store.read_run(run_id).events if event.get('type')=='task_integrated'}|{task_id}
             applicable=[item for item in plan.tasks if item.id in accepted]
             aggregate=replace(task,criterion_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.criterion_ids)),
                               check_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.check_ids)))
             verified,_,_=await self._checks(run_id,candidate,plan,task=aggregate,phase='combined')
-            return verified
+            return verified and await self._control_gate(run_id)
+        if not await self._control_gate(run_id): return SimpleNamespace(status='interrupted')
         result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,combined_check=combined,plan=plan)
         if result.status!='integrated': self._append(run_id,{'type':'needs_attention','reason':result.reason})
         return result
@@ -393,6 +422,7 @@ class Runtime:
         for intent in [event for event in run.events if event.get('type')=='integration_intent' and event.get('intent_id') not in terminal]:
             task=next((item for item in plan.tasks if item.id==intent['task_id']),None)
             async def combined(candidate,task=task):
+                if not await self._control_gate(run_id): return False
                 aggregate=None
                 if task is not None:
                     accepted={event['task_id'] for event in self.store.read_run(run_id).events if event.get('type')=='task_integrated'}|{task.id}
@@ -400,7 +430,7 @@ class Runtime:
                     aggregate=replace(task,criterion_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.criterion_ids)),
                                       check_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.check_ids)))
                 verified,_,_=await self._checks(run_id,candidate,plan,task=aggregate,phase='recovered-combined')
-                return verified
+                return verified and await self._control_gate(run_id)
             result=await reconcile_integration(run_id,intent['intent_id'],store=self.store,
                                                 workspace_manager=self.workspace_manager,combined_check=combined)
             if result.status!='integrated':
@@ -459,8 +489,10 @@ class Runtime:
             review=await self._review(run_id,repair_task,worker,repair_plan)
             if not review.accepted: continue
             async def combined(candidate):
+                if not await self._control_gate(run_id): return False
                 verified,_,_=await self._checks(run_id,candidate,plan,phase='combined-repair')
-                return verified
+                return verified and await self._control_gate(run_id)
+            if not await self._control_gate(run_id): return
             result=await integrate_result(run_id,repair_task.id,commit,store=self.store,workspace_manager=self.workspace_manager,
                                           combined_check=combined,plan=repair_plan,expected_parent=parent)
             if result.status!='integrated':
@@ -469,5 +501,5 @@ class Runtime:
         self._append(run_id,{'type':'needs_attention','reason':'final-repair-budget-exhausted'})
 
 
-def create_runtime(store,runtime_root,*,workspace_manager=None,runner=run_stage,reporter=probe_environment,env=None,skill_paths=None):
-    return Runtime(store,runtime_root,workspace_manager=workspace_manager,runner=runner,reporter=reporter,env=env,skill_paths=skill_paths)
+def create_runtime(store,runtime_root,*,workspace_manager=None,runner=run_stage,reporter=probe_environment,env=None,skill_paths=None,checkout_root=None):
+    return Runtime(store,runtime_root,workspace_manager=workspace_manager,runner=runner,reporter=reporter,env=env,skill_paths=skill_paths,checkout_root=checkout_root)
