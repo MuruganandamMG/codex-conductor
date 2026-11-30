@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -62,8 +63,11 @@ async def scheduler_tick(
     records task admission; it never counts an unstarted model invocation.
     """
     run = store.read_run(run_id)
-    for task_id in dispatchable(run, run.config, plan=plan, root=root, parallel_verified=parallel_verified):
+    selected = dispatchable(run, run.config, plan=plan, root=root, parallel_verified=parallel_verified)
+    for task_id in selected:
         run = store.transition(run_id, run.version, {"type": "task_reserved", "task_id": task_id})
-        if dispatch is not None:
-            await dispatch(run_id, task_id)
-    return run
+    if dispatch is not None:
+        async with asyncio.TaskGroup() as group:
+            for task_id in selected:
+                group.create_task(dispatch(run_id, task_id))
+    return store.read_run(run_id)

@@ -80,6 +80,24 @@ class SchedulerTest(unittest.TestCase):
             overlapping = Plan(1, plan.requirements, (), tuple(tasks), plan.criteria, ())
             self.assertEqual(dispatchable(run, config, plan=overlapping, parallel_verified=True), ["a"])
 
+    def test_verified_parallel_dispatches_two_reserved_leaves_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config, plan = fixture(Path(directory))
+            store = FakeStore(Run(config))
+            async def scenario():
+                both_started = asyncio.Event()
+                started = []
+                async def dispatch(run_id, task_id):
+                    started.append(task_id)
+                    self.assertEqual(len(store.read_run(run_id).events), 2)
+                    if len(started) == 2:
+                        both_started.set()
+                    await both_started.wait()
+                return await asyncio.wait_for(scheduler_tick("run", store=store, plan=plan,
+                                                            dispatch=dispatch, parallel_verified=True), 2)
+            result = asyncio.run(scenario())
+            self.assertEqual(set(started := [event["task_id"] for event in result.events]), {"a", "b"})
+
     def test_thousand_node_no_model_restart(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "private"
         ensure_private_root(root)
