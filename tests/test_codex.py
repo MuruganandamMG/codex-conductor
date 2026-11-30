@@ -185,6 +185,69 @@ class StageTests(IsolatedRepositoryTest):
         self.assertEqual(result.error, "required-capability-unavailable")
         self.assertFalse(self.commands)
 
+    def test_review_requirements_distinguish_null_from_incomplete_or_restrictive_policy(self):
+        cases = [
+            ({}, "discovery-unavailable"),
+            ({"requirements": []}, "discovery-unavailable"),
+            ({"requirements": {"autoReview": {"requiredOnModels": ["fixture-model"]}}}, "managed-policy-conflict"),
+            ({"requirements": {"allowedApprovalPolicies": ["on-request"]}}, "managed-policy-conflict"),
+            ({"requirements": {"allowedSandboxModes": ["read-only"]}}, "managed-policy-conflict"),
+            ({"requirements": {"defaultPermissions": "managed"}}, "managed-policy-conflict"),
+            ({"requirements": {"allowedPermissionProfiles": {":workspace": False}}}, "managed-policy-conflict"),
+            ({"requirements": {"featureRequirements": {"multi_agent_v2": True}}}, "managed-policy-conflict"),
+            ({"requirements": {"allowedApprovalPolicies": ["never"]}}, "managed-reviewer-unverified"),
+            ({"requirements": {"allowedLoginMethods": ["api", "chatgpt"]}}, "managed-reviewer-unverified"),
+            ({"requirements": None}, None),
+        ]
+        for i, (envelope, expected) in enumerate(cases):
+            with self.subTest(envelope=envelope):
+                self.commands.clear()
+                target = self.artifacts / str(i)
+                target.mkdir()
+                self.write(self.repo / "requirements-response.json", json.dumps(envelope))
+                self.assertEqual(self.stage(artifact_dir=target).error, expected)
+                self.assertEqual(any("exec" in a for a, _ in self.commands), expected is None)
+
+    def test_review_local_reviewer_restriction_blocks_before_exec(self):
+        self.env["PROGRAMDATA"] = str(self.home / "machine")
+        self.write(self.home / "machine/OpenAI/Codex/requirements.toml",
+                   'allowed_approvals_reviewers=["auto_review"]\nallowed_sandbox_modes=["read-only"]\n')
+        self.assertEqual(self.stage().error, "managed-policy-conflict")
+        self.assertFalse(any("exec" in a for a, _ in self.commands))
+
+    def test_review_required_shell_needs_positive_effective_feature(self):
+        cfg = replace(self.config, policy=replace(self.config.policy, allowed_tools=("shell",)))
+        self.context = replace(self.context, config=cfg)
+        for case in ("shell-disabled", "success", "shell-enabled"):
+            with self.subTest(case=case):
+                self.commands.clear()
+                target = self.artifacts / case
+                target.mkdir()
+                expected = None if case == "shell-enabled" else "required-capability-unavailable"
+                self.assertEqual(self.stage(case, required_tools=("shell",), artifact_dir=target).error, expected)
+                self.assertEqual(any("exec" in a for a, _ in self.commands), expected is None)
+
+    def test_review_private_metadata_disables_saved_remote_control(self):
+        self.assertIsNone(self.stage().error)
+        key = "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
+        self.assertTrue(all(env.get(key) == "1" for argv, env in self.commands if "app-server" in argv))
+        self.assertTrue(all(key not in env for argv, env in self.commands if "app-server" not in argv))
+
+    def test_review_reroute_retains_session_logs_and_workspace(self):
+        result = self.stage("rerouted")
+        self.assertEqual((result.outcome, result.error, result.session_id), ("failed", "model-rerouted", SESSION))
+        self.assertIn(b"model rerouted:", result.stdout_path.read_bytes())
+        self.assertIsNone(result.output)
+        self.assertEqual((self.repo / "partial-edit").read_text(), "retained")
+
+    def test_review_known_wire_shapes_are_required(self):
+        for case in ("missing-id", "missing-usage", "malformed-usage", "missing-token-count", "malformed-turn-failure"):
+            with self.subTest(case=case):
+                target = self.artifacts / case
+                target.mkdir()
+                self.assertEqual(self.stage(case, artifact_dir=target).error, "invalid-jsonl")
+        self.assertIsNone(self.stage("optional-cache-counter-absent").error)
+
     def test_hash_change_stale_route_and_invalid_reviewer_session_block(self):
         for changes, expected in [
             ({"launcher": replace(self.launcher, sha256="bad")}, "launcher-changed"),

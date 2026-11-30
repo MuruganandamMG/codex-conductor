@@ -29,7 +29,7 @@ def is_credential_name(name: str) -> bool:
     upper = name.upper()
     return (any(word in upper for word in ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "API_KEY",
                                            "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "AUTH", "COOKIE"))
-            or upper in {"OPENAI_FEDERATION_RULE_ID", "SSH_ASKPASS", "GIT_ASKPASS"})
+            or upper in {"OPENAI_FEDERATION_RULE_ID", "SSH_ASKPASS", "GIT_ASKPASS", "MYSQL_PWD", "PGPASSFILE"})
 
 
 def check_environment(env, allowed_environment):
@@ -120,21 +120,26 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
     workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="codex-flow-io")
     io_tasks = []
     status = None
-    error = None
+    error = "process-identity-unavailable" if child.identity.creation_filetime is None else None
     try:
-        io_tasks.append(loop.run_in_executor(workers, _drain, child.stderr, stderr, limit))
-        if exchange is None:
-            io_tasks.append(loop.run_in_executor(workers, _drain, child.stdout, stdout, limit))
-            io_tasks.append(loop.run_in_executor(workers, _send, child.stdin, stdin_bytes))
-        else:
-            io_tasks.append(loop.run_in_executor(workers, exchange, child.stdin, child.stdout))
-        while True:
+        if error is None:
+            io_tasks.append(loop.run_in_executor(workers, _drain, child.stderr, stderr, limit))
+            if exchange is None:
+                io_tasks.append(loop.run_in_executor(workers, _drain, child.stdout, stdout, limit))
+                io_tasks.append(loop.run_in_executor(workers, _send, child.stdin, stdin_bytes))
+            else:
+                io_tasks.append(loop.run_in_executor(workers, exchange, child.stdin, child.stdout))
+        while error is None:
             if cancel_event is not None and cancel_event.is_set():
                 error = "cancelled"
                 break
             if any(task.done() and task.exception() for task in io_tasks):
                 break
-            status = child.poll()
+            try:
+                status = child.poll()
+            except OSError:
+                error = "process-status-unavailable"
+                break
             if status is not None:
                 break
             if loop.time() >= deadline:
@@ -157,7 +162,10 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
                         error = {_LogLimit: "log-limit", _ArtifactIO: "artifact-io"}.get(type(result), "stream-io")
                         break
             if status is None:
-                status = child.poll()
+                try:
+                    status = child.poll()
+                except OSError:
+                    error = error or "process-status-unavailable"
         finally:
             child.close()
             workers.shutdown()

@@ -64,3 +64,7 @@ class CapabilityTests(IsolatedRepositoryTest):
     def test_controller_retains_system_proxy_for_saved_login(self):
         self.assertEqual(stage_environment({"https_proxy": "http://proxy.invalid:81"}),
                          {"HTTPS_PROXY": "http://proxy.invalid:81"})
+
+    def test_private_server_startup_override_is_controller_owned(self):
+        key = "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
+        self.assertNotIn(key, stage_environment({key.lower(): "0"}))

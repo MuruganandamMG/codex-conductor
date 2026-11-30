@@ -145,8 +145,47 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         with patch("codex_flow.process.run_process") as runner:
             await run_check_process([sys.executable], self.root, 4, self.root, env={
                 "SystemRoot": "windows", "My_Setting": "fixture", "Gh_ToKeN": "harmless",
-                "openai_api_key": "harmless", "UNREQUESTED": "unused",
-            }, allowed_environment=("MY_SETTING", "GH_TOKEN", "OPENAI_API_KEY"), cancel_event=cancel)
+                "openai_api_key": "harmless", "UNREQUESTED": "unused", "mYsQl_PwD": "harmless",
+            }, allowed_environment=("MY_SETTING", "GH_TOKEN", "OPENAI_API_KEY", "MYSQL_PWD"), cancel_event=cancel)
         self.assertEqual(runner.call_args.kwargs, {
             "env": {"SystemRoot": "windows", "My_Setting": "fixture"}, "cancel_event": cancel,
         })
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows job objects")
+    async def test_review_post_creation_identity_failure_confirms_cleanup_or_quarantines(self):
+        from codex_flow import windows_job as win
+        from ctypes import wintypes as W
+        open_process = win._function("OpenProcess", W.HANDLE, W.DWORD, W.BOOL, W.DWORD)
+        pid_of = win._function("GetProcessId", W.DWORD, W.HANDLE)
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                destination = self.root / str(confirmed)
+                destination.mkdir()
+                observed = []
+                def fail_times(handle, *_):
+                    pid = pid_of(handle)
+                    observed.append((pid, open_process(0x100000, False, pid)))
+                    return 0
+                query = win._query_job if confirmed else lambda *_: 0
+                try:
+                    with patch.object(win, "_times", side_effect=fail_times), patch.object(win, "_query_job", wraps=query) as queried:
+                        result = await run_process([sys.executable, str(FIXTURE), "sleep"], self.root, None, 4,
+                                                   destination, env=self.env)
+                    self.assertEqual(len(observed), 1)
+                    self.assertEqual(result.error, "process-identity-unavailable" if confirmed else "ownership-unconfirmed")
+                    self.assertEqual((result.identity.pid, result.identity.creation_filetime), (observed[0][0], None))
+                    self.assertTrue(queried.called)
+                    self.assertEqual(win._wait(observed[0][1], 0 if confirmed else 5000), 0)
+                finally:
+                    for _, handle in observed:
+                        win._close(handle)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows job objects")
+    async def test_review_native_exit_status_failure_keeps_known_identity(self):
+        from codex_flow import windows_job as win
+        with patch.object(win, "_exit_code", return_value=0), patch.object(win, "_query_job", wraps=win._query_job) as queried:
+            result = await self.run_fixture("nonzero")
+        self.assertEqual(result.error, "process-status-unavailable")
+        self.assertIsNotNone(result.identity.creation_filetime)
+        self.assertIsNone(result.exit_code)
+        self.assertTrue(queried.called)

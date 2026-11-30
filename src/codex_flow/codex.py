@@ -16,6 +16,20 @@ _SCHEMAS = Path(__file__).with_name("schemas")
 _TYPE = {"integer": int, "string": str, "null": type(None), "array": list, "object": dict, "boolean": bool}
 
 
+class _ModelRerouted(Exception):
+    def __init__(self, session_id):
+        self.session_id = session_id
+
+
+def _valid_usage(usage):
+    fields = {"input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"}
+    if not isinstance(usage, dict) or not fields <= usage.keys():
+        return False
+    # v0.172 accepts an omitted cache-write counter and defaults it to zero.
+    values = [usage[k] for k in fields] + [usage.get("cache_write_input_tokens", 0)]
+    return all(type(n) is int and 0 <= n < 2**63 for n in values)
+
+
 def _json(text):
     def object_pairs(items):
         result = dict(items)
@@ -95,16 +109,26 @@ def _parse_events(path, expected_session):
                     raise Unavailable("unexpected-terminal")
                 started = True
             elif kind in {"error", "turn.failed"}:
+                details = event if kind == "error" else event.get("error")
+                if not isinstance(details, dict) or not isinstance(details.get("message"), str):
+                    raise Unavailable("invalid-jsonl")
                 raise Unavailable(_stage_error(event))
             elif kind == "turn.completed":
                 if not started or terminal:
                     raise Unavailable("unexpected-terminal")
+                if not _valid_usage(event.get("usage")):
+                    raise Unavailable("invalid-jsonl")
                 terminal = True
             elif kind in {"item.started", "item.updated", "item.completed"}:
                 if not started or terminal or not isinstance(event.get("item"), dict):
                     raise Unavailable("invalid-jsonl")
                 item = event["item"]
+                if (kind == "item.completed" and item.get("type") == "error" and isinstance(item.get("message"), str)
+                        and item["message"].startswith("model rerouted: ")):
+                    raise _ModelRerouted(session)
                 if kind == "item.completed" and item.get("type") == "agent_message":
+                    if not isinstance(item.get("id"), str) or not item["id"].strip() or not isinstance(item.get("text"), str):
+                        raise Unavailable("invalid-jsonl")
                     final = item.get("text")
             elif (kind.startswith(("turn.", "thread.")) or "error" in event or event.get("terminal")
                   or re.search(r"(?:error|fail|cancel|abort|finish|complet|terminat|ended|done|fatal|success)", kind, re.I)
@@ -144,11 +168,46 @@ def _validate_spec(spec, context):
         raise Unavailable("invalid-workspace")
 
 
-def _verify_controls(config, common, sandbox, model, effort):
+def _verify_requirements(requirements, sandbox, model, desired_features):
+    # In the pinned server, explicit wire null originates only from a completely
+    # empty raw policy. Its emptiness predicate includes allowed_approvals_reviewers.
+    if requirements is None:
+        return
+    for key, needed in (("allowedApprovalPolicies", "never"), ("allowedSandboxModes", sandbox)):
+        allowed = requirements.get(key)
+        if allowed is not None and (not isinstance(allowed, list) or needed not in allowed):
+            raise Unavailable("managed-policy-conflict")
+    profile = ":workspace" if sandbox == "workspace-write" else ":read-only"
+    profiles = requirements.get("allowedPermissionProfiles")
+    if (requirements.get("defaultPermissions") not in (None, profile)
+            or profiles is not None and (not isinstance(profiles, dict) or profiles.get(profile) is not True)):
+        raise Unavailable("managed-policy-conflict")
+    features = requirements.get("featureRequirements")
+    if features is not None and (not isinstance(features, dict)
+            or any(features[k] is not v for k, v in desired_features.items() if k in features)):
+        raise Unavailable("managed-policy-conflict")
+    auto = requirements.get("autoReview")
+    if auto is not None:
+        if not isinstance(auto, dict):
+            raise Unavailable("discovery-unavailable")
+        protected = auto.get("requiredOnModels")
+        if protected is not None and (not isinstance(protected, list) or model in protected):
+            raise Unavailable("managed-policy-conflict")
+    # The public v0.172 projection of a nonempty policy omits the reviewer
+    # allowlist. A compatible visible subset cannot rule out auto-review fallback.
+    raise Unavailable("managed-reviewer-unverified")
+
+
+def _verify_controls(config, common, sandbox, model, effort, *, requirements, shell=False):
     required = {"model": model, "model_reasoning_effort": effort, "model_provider": "openai",
                 "sandbox_mode": sandbox, "approval_policy": "never", "approvals_reviewer": "user",
                 "web_search": "disabled", "allow_login_shell": False, "notify": []}
     features = config.get("features", {})
+    desired_features = {common[i + 1]: False for i, arg in enumerate(common) if arg == "--disable"}
+    desired_features["shell_tool"] = shell
+    _verify_requirements(requirements, sandbox, model, desired_features)
+    if shell and (not isinstance(features, dict) or features.get("shell_tool") is not True):
+        raise Unavailable("required-capability-unavailable")
     write = config.get("sandbox_workspace_write") or {}
     if (any(config.get(key) != value for key, value in required.items())
             or not isinstance(features, dict)
@@ -177,10 +236,11 @@ async def _prepare(spec, context):
                            ("model_provider", "openai"), ("sandbox_mode", sandbox)):
             common.extend(("-c", key + "=" + json.dumps(value, ensure_ascii=False)))
         prefix = [str(spec.launcher.executable), *common]
-        effective, _ = await metadata(prefix, spec.cwd, env, cancel_event=context.cancel_event)
+        effective, requirements, _ = await metadata(prefix, spec.cwd, env, cancel_event=context.cancel_event)
         extra = server_names(effective) - servers
         if not extra:
-            _verify_controls(effective, common, sandbox, candidate.model, candidate.effort)
+            _verify_controls(effective, common, sandbox, candidate.model, candidate.effort,
+                             requirements=requirements, shell="shell" in spec.required_tools)
             break
         servers.update(extra)
     else:
@@ -219,6 +279,8 @@ def _read_result(result, spec, context, name, schema):
             if output["status"] == "blocked":
                 return replace(result, session_id=session, output=output, outcome="failed", error="stage-blocked")
         return replace(result, session_id=session, output=output)
+    except _ModelRerouted as reroute:
+        return replace(result, outcome="failed", error="model-rerouted", session_id=reroute.session_id)
     except Unavailable as error:
         category = str(error)
         if result.error and category not in {"quota-exhausted", "subscription-auth-required", "turn-failed",
@@ -247,6 +309,8 @@ async def run_stage(spec: AttemptSpec, context: ContextBundle) -> AttemptResult:
         return _read_result(result, spec, context, name, schema)
     except Unavailable as error:
         category = str(error)
+        if error.process_result is not None:
+            return replace(error.process_result, attempt_id=spec.attempt_id, error=category)
     except TimeoutError:
         category = "timeout"
     except OSError:

@@ -44,6 +44,8 @@ def codex(args):
             cfg["cli_auth_credentials_store"] = "keyring"
         if case == "bad-metadata":
             return 19
+        if case.startswith("shell-"):
+            cfg["features"]["shell_tool"] = case == "shell-enabled"
         for line in sys.stdin.buffer:
             msg = json.loads(line)
             method = msg["method"]
@@ -53,6 +55,13 @@ def codex(args):
                 result = {"userAgent": "synthetic"}
             elif method == "config/read":
                 result = {"config": cfg}
+            elif method == "configRequirements/read":
+                if "params" in msg:
+                    return 30
+                result = {"supportsIndependentSpeedModes": True, "requirements": None}
+                fixture = Path("requirements-response.json")
+                if fixture.exists():
+                    result = json.loads(fixture.read_bytes())
             elif method == "model/list":
                 result = {"data": [{"model": "fixture-model", "supportedReasoningEfforts": [
                     {"reasoningEffort": "medium"}]}], "nextCursor": None}
@@ -72,12 +81,19 @@ def codex(args):
     if case == "duplicate-session":
         emit({"type": "thread.started", "thread_id": SESSION})
     emit({"type": "turn.started"})
+    if case == "rerouted":
+        emit({"type": "item.completed", "item": {"id": "item_0", "type": "error",
+              "message": "model rerouted: fixture-model -> other (ModelUnavailable)"}})
+        Path("partial-edit").write_text("retained", encoding="ascii")
     emit({"type": "progress.notice", "message": "new informational event"})
     if case == "partial":
         sys.stdout.write('{"type":')
         return
     if case == "unknown-terminal":
         emit({"type": "run.aborted"})
+    if case == "malformed-turn-failure":
+        emit({"type": "turn.failed", "error": {}})
+        return
     errors = {"failed": "fixture", "quota": "usage_limit_reached",
               "unsupported-model": "model_not_found", "rate-limited": "rate_limit_exceeded"}
     if case in errors:
@@ -91,9 +107,23 @@ def codex(args):
             output["status"] = "blocked"
         if case in {"plan", "review"}:
             output = json.loads(prompt)
-        emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": json.dumps(output)}})
+        item = {"id": "item_1", "type": "agent_message", "text": json.dumps(output)}
+        if case == "missing-id":
+            del item["id"]
+        emit({"type": "item.completed", "item": item})
     if case != "no-terminal":
-        emit({"type": "turn.completed", "usage": {}})
+        usage = {"input_tokens": 10, "cached_input_tokens": 3, "cache_write_input_tokens": 0,
+                 "output_tokens": 5, "reasoning_output_tokens": 1}
+        terminal = {"type": "turn.completed", "usage": usage}
+        if case == "missing-usage":
+            del terminal["usage"]
+        if case == "malformed-usage":
+            usage["input_tokens"] = True
+        if case == "missing-token-count":
+            del usage["cached_input_tokens"]
+        if case == "optional-cache-counter-absent":
+            del usage["cache_write_input_tokens"]
+        emit(terminal)
 
 
 def main():

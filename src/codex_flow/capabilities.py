@@ -27,6 +27,10 @@ _ROUTE_FIELDS = {"profile", "chatgpt_base_url", "openai_base_url", "forced_login
 class Unavailable(ValueError):
     """Only controller-defined public categories may be reported."""
 
+    def __init__(self, category, *, process_result=None):
+        super().__init__(category)
+        self.process_result = process_result
+
 
 def file_digest(path: Path) -> str:
     with path.open("rb") as stream:
@@ -148,6 +152,10 @@ def local_inventory(cwd, env):
     for path in dict.fromkeys(paths):
         settings = _toml_if_present(path)
         check_route(settings)
+        if path.name == "requirements.toml" and "allowed_approvals_reviewers" in settings:
+            reviewers = settings["allowed_approvals_reviewers"]
+            if not isinstance(reviewers, list) or "user" not in reviewers:
+                raise Unavailable("managed-policy-conflict")
         servers.update(server_names(settings))
     return servers
 
@@ -191,7 +199,7 @@ async def verify_launcher(launcher, cwd, env, cancel_event):
     result, stdout, _ = await private_capture([str(launcher.executable), "--version"], cwd, 5, env=env,
                                               cancel_event=cancel_event)
     if result.error:
-        raise Unavailable(result.error)
+        raise Unavailable(result.error, process_result=result)
     if stdout.strip() != f"codex-cli {launcher.version}".encode("ascii"):
         raise Unavailable("launcher-changed")
 
@@ -199,8 +207,8 @@ async def verify_launcher(launcher, cwd, env, cancel_event):
 async def verify_login(prefix, cwd, env, cancel_event=None):
     result, stdout, stderr = await private_capture([*prefix, "login", "status"], cwd, 5,
                                                   env=env, cancel_event=cancel_event)
-    if result.error in {"cancelled", "timeout", "ownership-unconfirmed"}:
-        raise Unavailable(result.error)
+    if result.error in {"cancelled", "timeout", "ownership-unconfirmed", "process-identity-unavailable", "process-status-unavailable"}:
+        raise Unavailable(result.error, process_result=result)
     if result.error or stdout.strip() or stderr.splitlines() != [b"Logged in using ChatGPT"]:
         raise Unavailable("subscription-auth-required")
 
@@ -215,20 +223,24 @@ def pin_credential_store(prefix, effective):
 
 
 async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
-    # Only these three requests exist in this client. The exchange stays open
-    # for replies and closes stdin after its final response, all under the job deadline.
+    # Only initialization and read requests exist in this client.
     config = {}
     pairs = set()
+    requirements = None
 
     def exchange(stdin, raw_stdout):
+        nonlocal requirements
         remaining = _METADATA_LIMIT
         with stdin, io.BufferedReader(raw_stdout) as stdout:
             def send(payload):
                 stdin.write(json.dumps(payload).encode("utf-8") + b"\n")
 
-            def request(ident, method, params):
+            def request(ident, method, params=None):
                 nonlocal remaining
-                send({"method": method, "params": params, "id": ident})
+                payload = {"method": method, "id": ident}
+                if params is not None:
+                    payload["params"] = params
+                send(payload)
                 while remaining > 0:
                     line = stdout.readline(remaining + 1)
                     remaining -= len(line)
@@ -248,11 +260,14 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
             if not isinstance(effective, dict):
                 raise ValueError("invalid effective config")
             config.update(effective)
+            requirements = request(3, "configRequirements/read")["requirements"]
+            if requirements is not None and not isinstance(requirements, dict):
+                raise ValueError("invalid managed requirements")
             if catalog:
                 check_route(config)
                 cursor = None
                 for i in range(8):
-                    page = request(3 + i, "model/list", {"limit": 100, "cursor": cursor, "includeHidden": True,
+                    page = request(4 + i, "model/list", {"limit": 100, "cursor": cursor, "includeHidden": True,
                                                          "modelProvider": "openai"})
                     for model in page["data"]:
                         for effort in model["supportedReasoningEfforts"]:
@@ -266,12 +281,15 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
                 else:
                     raise ValueError("model catalog pagination limit")
 
-    result, _, _ = await private_capture([*prefix, "app-server"], cwd, 8, env=env, cancel_event=cancel_event,
+    server_env = {**env, "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED": "1"}
+    result, _, _ = await private_capture([*prefix, "app-server"], cwd, 8, env=server_env, cancel_event=cancel_event,
                                          exchange=exchange)
     if result.error:
-        raise Unavailable(result.error if result.error in {"cancelled", "ownership-unconfirmed"} else "discovery-unavailable")
+        if result.error in {"cancelled", "ownership-unconfirmed", "process-identity-unavailable", "process-status-unavailable"}:
+            raise Unavailable(result.error, process_result=result)
+        raise Unavailable("discovery-unavailable")
     check_route(config)
-    return config, tuple(sorted(pairs))
+    return config, requirements, tuple(sorted(pairs))
 
 
 def probe_environment(repo: Path, config: RunConfig, live: bool = False) -> CapabilityReport:
@@ -293,11 +311,11 @@ def probe_environment(repo: Path, config: RunConfig, live: bool = False) -> Capa
             async def read_metadata():
                 await verify_launcher(launcher, repo, env, None)
                 prefix = [str(launcher.executable), *worker_controls(servers)]
-                effective, _ = await metadata(prefix, repo, env)
+                effective, _, _ = await metadata(prefix, repo, env)
                 prefix = pin_credential_store(prefix, effective)
                 await verify_login(prefix, repo, env)
                 return await metadata(prefix, repo, env, catalog=True)
-            _, pairs = asyncio.run(read_metadata())
+            _, _, pairs = asyncio.run(read_metadata())
             report = replace(report, provider="openai", auth_mode="chatgpt", catalog_pairs=pairs)
     except Unavailable as error:
         report = replace(report, failure=str(error))

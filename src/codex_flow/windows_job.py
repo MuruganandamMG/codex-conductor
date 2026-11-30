@@ -152,8 +152,14 @@ class OwnedProcess:
             self.handle = info.process
             persistent.callback(_close, self.handle)
             times = [C.c_uint64() for _ in range(4)]
-            _check(_times(self.handle, *(C.byref(value) for value in times)))
-            self.identity = ProcessIdentity(info.pid, times[0].value)
+            # Creation succeeded already. Transfer ownership even if the
+            # timestamp query fails so the supervisor can confirm termination.
+            try:
+                _check(_times(self.handle, *(C.byref(value) for value in times)))
+                creation_time = times[0].value
+            except OSError:
+                creation_time = None
+            self.identity = ProcessIdentity(info.pid, creation_time)
             self._resources = persistent.pop_all()
 
     def poll(self) -> int | None:
