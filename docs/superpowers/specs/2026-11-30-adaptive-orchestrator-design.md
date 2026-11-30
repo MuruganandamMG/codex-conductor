@@ -8,9 +8,9 @@ Build a reusable local development orchestrator for substantial Git projects. Th
 
 This is the proposed production release, not a throwaway prototype. Implementation proceeds in testable milestones, but the release is incomplete until parallel execution, integration, recovery, review, installation, and the release checks below pass.
 
-This document and its companion implementation plan are planning artifacts only. The user's latest instruction requests review and permission before implementation. No product code, project initialization, dependency installation, global skill installation, inference probe, or configuration replacement belongs in this turn. Existing sequential documents dated November 30 remain untouched; this adaptive proposal supersedes them only if approved.
+This document and its companion implementation plan were prepared and reviewed before implementation. The user subsequently instructed work to start using agents. That authorizes implementation of this adaptive design and its planned local operations, subject to the remaining capability and release gates. The earlier sequential documents remain untouched and are historical alternatives rather than the active implementation target.
 
-Approval would authorize implementing and testing this tool at `D:/CLI-Main`, creating its own local Git repository, local recovery commits, an isolated Python environment, and installation of its validated CLI and skill. It would also authorize small real Codex acceptance calls using the existing ChatGPT login within an explicitly reported acceptance budget. It does not authorize unrelated project changes, remote messages, pushes, deployment, purchases, account switching, or blanket permission for future runs.
+The implementation authorization covers building/testing at `D:/CLI-Main`, its own local Git repository, local recovery commits, an isolated Python environment, and eventual installation of its validated CLI and skill. It includes small real Codex acceptance calls using the existing ChatGPT login within the reported acceptance budget. It does not authorize unrelated project changes, remote messages, pushes, deployment, purchases, account switching, or blanket permission for future runs.
 
 ## 2. Requirements and decisions
 
@@ -236,4 +236,4 @@ All release requirements must pass or have an explicitly approved scope revision
 - [Official authentication](https://learn.chatgpt.com/docs/auth): ChatGPT subscription login and API-key billing are different modes.
 - [Official app-server model discovery](https://learn.chatgpt.com/docs/app-server#list-models-modellist): account-dependent catalog and reasoning efforts; no inference entitlement guarantee.
 
-Documentation establishes supported interfaces; local tests establish this installation's behavior. No runtime feature has yet been implemented or release-tested by this planning work.
+Documentation establishes supported interfaces; local tests establish this installation's behavior. Task 1's configuration/contracts/routing are implemented and independently reviewed; process execution and later runtime features remain to be implemented and release-tested. See the implementation plan for progress.
