@@ -244,3 +244,28 @@ class ProcessStorageTest(StoreFixture):
             self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         recovered = Store.migrate(self.store.path, 0, (), backup_path=self.root / 'retry-upgrade.db')
         self.assertEqual(recovered.read_run(run.run_id).request_ref, 'request')
+
+class RevisionTest(StoreFixture):
+    def test_config_revision_preserves_counters_and_prior_snapshot(self):
+        from dataclasses import replace
+        from codex_flow.contracts import ProcessIdentity
+        run = self.store.create_run(config(self.root), 'request')
+        spec = attempt(self.root, 'repair')
+        self.store.reserve_attempt(run.run_id, 'task-a', spec)
+        self.store.set_worker(run.run_id, spec.attempt_id, ProcessIdentity(12, 34))
+        self.assertEqual(self.store.list_workers(run.run_id)[0]['identity'], ProcessIdentity(12, 34))
+        revised_config = replace(run.config, revision_hash='next-config', budget=Budget(max_model_calls=2))
+        revised = self.store.revise_config(run.run_id, revised_config, expected_version=0)
+        self.assertEqual((revised.model_calls, revised.repair_calls, revised.version), (1, 1, 1))
+        self.assertEqual(revised.events[-1]['previous_revision'], 'fixture-config')
+        with self.assertRaises(VersionConflict):
+            self.store.revise_config(run.run_id, revised_config, expected_version=0)
+        with self.assertRaises(ValueError):
+            self.store.revise_config(run.run_id, replace(revised_config, budget=Budget(max_model_calls=3)), expected_version=1)
+        with self.store._connection() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM config_revisions').fetchone()[0], 2)
+            original = conn.execute('SELECT config FROM config_revisions WHERE revision=\'fixture-config\'').fetchone()[0]
+            self.assertIn('"max_model_calls":80', original)
+        self.store.clear_worker(run.run_id, spec.attempt_id)
+        self.assertEqual(self.store.list_workers(run.run_id), ())
+        self.store.check_integrity()

@@ -8,7 +8,7 @@ import sqlite3
 from uuid import UUID, uuid4
 
 from .contracts import (RunRecord, ControlRequest, RunConfig, Budget, ExecutionPolicy,
-                        RoleConfig, ModelCandidate, canonical_data)
+                        RoleConfig, ModelCandidate, ProcessIdentity, canonical_data)
 from .privacy import private_root, managed_file, validate_name
 from .locks import file_lock
 
@@ -169,6 +169,33 @@ class Store:
     def clear_worker(self, run_id, attempt_id):
         with self._connection() as conn, self._transaction(conn):
             conn.execute('DELETE FROM workers WHERE run_id=? AND attempt_id=?', (_uuid(run_id), _uuid(attempt_id)))
+
+    def list_workers(self, run_id):
+        with self._connection() as conn:
+            self._read(conn, run_id)
+            return tuple({'run_id': row['run_id'], 'attempt_id': row['attempt_id'],
+                          'identity': ProcessIdentity(**json.loads(row['identity']))}
+                         for row in conn.execute('SELECT * FROM workers WHERE run_id=? ORDER BY attempt_id', (run_id,)))
+
+    def revise_config(self, run_id, config, *, expected_version):
+        encoded = _json(config)
+        with self._connection() as conn, self._transaction(conn):
+            previous = self._read(conn, run_id)
+            if previous.version != expected_version: raise VersionConflict(run_id)
+            existing = conn.execute('SELECT config FROM config_revisions WHERE revision=?', (config.revision_hash,)).fetchone()
+            if existing and existing[0] != encoded: raise ValueError('Configuration revision is immutable')
+            if (config.budget.max_model_calls < previous.model_calls or
+                    config.budget.max_repairs_per_run < previous.repair_calls or
+                    conn.execute('SELECT 1 FROM attempts WHERE run_id=? AND repair=1 GROUP BY task_id HAVING COUNT(*)>?',
+                                 (run_id, config.budget.max_repairs_per_task)).fetchone()):
+                raise ValueError('Revised budget is below durable expenditure')
+            conn.execute('INSERT OR IGNORE INTO config_revisions VALUES (?,?)', (config.revision_hash, encoded))
+            conn.execute('UPDATE runs SET revision=?,version=version+1,updated_at=? WHERE run_id=? AND version=?',
+                         (config.revision_hash, _now(), run_id, expected_version))
+            event = {'type': 'config_revised', 'previous_revision': previous.config.revision_hash,
+                     'config_revision_hash': config.revision_hash}
+            conn.execute('INSERT INTO events VALUES (?,?,?)', (run_id, expected_version + 1, _json(event)))
+            return self._read(conn, run_id)
 
     def request_control(self, run_id, action, request_id=None):
         request_id = _uuid(request_id or str(uuid4()))
