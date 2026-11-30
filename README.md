@@ -2,6 +2,8 @@
 
 **A local, Windows-first control plane for substantial Codex CLI work.** Give it a repository and a request; Codex Flow plans the work, waits for your approval, coordinates isolated workers, verifies the result, and keeps durable recovery evidence.
 
+![Codex Conductor coordinates isolated workers and verifies their changes](docs/images/codex-conductor-hero.png)
+
 > The GitHub repository is named `codex-conductor`. The Python package and command remain `codex-flow`.
 
 Codex Flow uses your existing Codex CLI sign-in. It has no API-key fallback and does not create a separate API billing path.
