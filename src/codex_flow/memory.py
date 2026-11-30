@@ -85,7 +85,8 @@ class Memory:
 def _memory(memory=None, root=None):
     if memory is not None: return memory
     if root is None:
-        runtime = Path.home()/'.codex-flow'
+        from .config import prepare_default_runtime_root
+        runtime = prepare_default_runtime_root()
         with private_root(runtime): pass
         root = runtime/'memory'
     return Memory(root)

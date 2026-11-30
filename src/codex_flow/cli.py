@@ -22,7 +22,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _parser():
     parser = _Parser(prog="codex-flow", description="Local Codex orchestration with exact plan approval.")
-    parser.add_argument("--runtime-root", type=Path, help="private runtime root")
+    parser.add_argument("--runtime-root", type=Path, help="private state root (default: ~/.codex-flow/state)")
     commands = parser.add_subparsers(dest="command")
     for command in ("config", "doctor", "start"):
         child = commands.add_parser(command)
@@ -152,7 +152,8 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
         from .workspace import WorkspaceManager
         storage = controller._store(store, args.runtime_root or runtime_root)
         root = args.runtime_root or runtime_root or storage.path.parent
-        manager = workspace_manager or WorkspaceManager(root)
+        manager = workspace_manager or WorkspaceManager(
+            root, checkout_root=root.parent / "worktrees" if args.command == "start" else None)
         if args.command == "start":
             request = _read(args.request_file, "Request")
             plan = parse_plan(json.loads(_read(args.plan_file, "Plan")), config) if args.plan_file else None

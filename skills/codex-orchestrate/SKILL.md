@@ -9,6 +9,8 @@ Use the installed `codex-flow` controller for the requested repository. Keep sch
 
 If `CODEX_FLOW_WORKER` or `CODEX_FLOW_WORKER_RUN_ID` is present, perform the assigned leaf using its supplied context. Do not start or administer an orchestration run. Worker isolation and private runtime permissions remain the enforcement boundary even if a marker is missing.
 
+The default private state root is `~/.codex-flow/state`; configuration is `~/.codex-flow/config.toml` and managed worktrees are under `~/.codex-flow/worktrees`. Preserve an explicitly selected `--runtime-root` or `CODEX_FLOW_RUNTIME_ROOT` consistently for the run. Do not apply private-state ACLs to the configuration parent.
+
 Locate `codex-flow` with command discovery. If absent, report the missing executable and use the project's documented installation procedure only within the user's authorized installation scope. Do not change Codex authentication, model, MCP, permission or hook settings.
 
 For a new request, identify the repository and place the user's request in a UTF-8 file. Run `codex-flow doctor --repo "<repository>"`, then `codex-flow start --repo "<repository>" --request-file "<request-file>"`. Default doctor is read-only discovery; `--live` consumes account usage and requires authorization for that probe. Do not infer tested compatibility from discovery alone.

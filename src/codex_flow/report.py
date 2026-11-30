@@ -92,7 +92,8 @@ def report_data(run_id: str, *, store, workspace_manager=None):
 def render_report(run_id: str, destination: Path, *, store=None, runtime_root=None, workspace_manager=None) -> None:
     if store is None:
         from .store import Store
-        root = runtime_root or Path(os.environ.get("CODEX_FLOW_RUNTIME_ROOT", str(Path.home() / ".codex-flow")))
+        from .config import prepare_default_runtime_root
+        root = runtime_root or prepare_default_runtime_root()
         store = Store(root / "store.db")
     manager = workspace_manager or WorkspaceManager(runtime_root or store.path.parent)
     from .workspace import _safe_path

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .config import load_config
+from .config import load_config, prepare_default_runtime_root
 from .contracts import ApprovalInputs, AttemptSpec, ContextBundle, Plan, RunConfig, canonical_data, canonical_hash, parse_plan, plan_hash
 from .codex import run_stage
 from .graph import validate_graph
@@ -32,7 +32,7 @@ class RunNotReady(RuntimeError):
 def _store(store: Store | None, root: Path | None) -> Store:
     if store is not None:
         return store
-    runtime_root = root or Path(os.environ.get("CODEX_FLOW_RUNTIME_ROOT", str(Path.home() / ".codex-flow")))
+    runtime_root = root or prepare_default_runtime_root()
     return Store(runtime_root / "store.db")
 
 
@@ -84,7 +84,8 @@ async def start_run(repo: Path, request: str, config: RunConfig, *, store: Store
         raise ValueError("Run request and repository must match the configuration")
     storage = _store(store, runtime_root)
     run = storage.create_run(config, request)
-    manager = workspace_manager or WorkspaceManager(runtime_root or storage.path.parent)
+    state_root = Path(runtime_root or storage.path.parent)
+    manager = workspace_manager or WorkspaceManager(state_root, checkout_root=state_root.parent / "worktrees")
     try:
         baseline = manager.capture_baseline(repo, run.run_id)
     except Exception as error:

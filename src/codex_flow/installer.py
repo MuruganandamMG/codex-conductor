@@ -69,13 +69,16 @@ def install(source: Path, environment: Path, skill: Path, launcher: Path, *, dry
             raise ValueError("Upgrade must retain the owned skill/launcher targets")
     elif skill.exists() or launcher.exists():
         raise FileExistsError("Skill or launcher collision; existing files were preserved")
-    selected_schema = _safe_path(schema_root) if schema_root is not None else None
+    from .config import default_runtime_root
+    selected_schema = _safe_path(schema_root if schema_root is not None else default_runtime_root())
     if previous and selected_schema != Path(previous["schema_root"]):
         raise ValueError("Upgrade requires the original runtime schema lease")
     result = {"dry_run": dry_run, "environment": str(environment), "skill": str(skill), "launcher": str(launcher),
               "schema_root": str(selected_schema) if selected_schema else None, "backup": None}
     if dry_run: return result
-    if selected_schema is None: raise ValueError("An explicit private runtime schema root is required for installation")
+    if schema_root is None:
+        from .config import prepare_default_runtime_root
+        prepare_default_runtime_root()
     from .privacy import ensure_private_root
     from .locks import file_lock
     ensure_private_root(selected_schema)

@@ -19,7 +19,7 @@ Codex Flow uses your existing Codex CLI sign-in. It has no API-key fallback and 
 - Plans work against a Git repository and requires approval of the **exact current plan** before full execution.
 - Schedules bounded work across owned Git worktrees, with model and reasoning choices based on discovered capabilities.
 - Runs checks and independent review, records evidence, and preserves checkpoints for recovery.
-- Stores durable run state and artifacts outside the source checkout, under `~/.codex-flow` by default.
+- Stores durable run state and artifacts outside the source checkout, under the protected `~/.codex-flow/state` directory by default. Configuration remains at `~/.codex-flow/config.toml`; ordinary managed worktrees use `~/.codex-flow/worktrees`.
 - Provides explicit pause, cancel, resume, restore, report, and uninstall workflows.
 - Keeps human decisions human: manual acceptance and review finding waivers require explicit evidence.
 
@@ -92,8 +92,10 @@ python -m codex_flow.installer `
   --environment "$HOME\.codex-flow\installation\venv" `
   --skill-dir "$HOME\.codex\skills\codex-orchestrate" `
   --launcher "$HOME\.local\bin\codex-flow.cmd" `
-  --runtime-root "$HOME\.codex-flow"
+  --runtime-root "$HOME\.codex-flow\state"
 ```
+
+The installer and CLI use `~/.codex-flow/state` by default for the schema lease and private run data. `--runtime-root` or `CODEX_FLOW_RUNTIME_ROOT` selects an exact custom private state root; use the same root for installation and CLI operations. New runs place worktrees in a `worktrees` sibling of the selected state root. Existing installations with a different schema root must retain that root for an upgrade and explicitly select it when running the CLI. The config parent is ordinary user configuration, not the private state root.
 
 Installation does not edit PATH, Codex authentication, Codex configuration, MCP settings, permissions, or third-party skills. Add the chosen launcher directory to the current process PATH when testing command resolution. The tracked `$codex-orchestrate` skill is at [`skills/codex-orchestrate/SKILL.md`](skills/codex-orchestrate/SKILL.md).
 

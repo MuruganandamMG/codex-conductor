@@ -207,6 +207,17 @@ class CliTest(unittest.TestCase):
         self.call(["resume", run2], runtime=Reconciler())
         self.assertEqual(calls, [run2, "advance"])
 
+    def test_default_start_uses_external_checkout_sibling_of_custom_state(self):
+        async def planner(request, config): return self.plan
+        output = io.StringIO()
+        with patch("codex_flow.cli.load_config", return_value=self.config), contextlib.redirect_stdout(output):
+            code = main(["start", "--repo", str(self.repo), "--request-file", str(self.request)],
+                        store=self.store, planner=planner)
+        self.assertEqual(code, 2, output.getvalue())
+        run = json.loads(output.getvalue())["run_id"]
+        layout = json.loads((self.store.path.parent / "runs" / run / "checkout-layout.json").read_text())
+        self.assertEqual(Path(layout["checkout_root"]), self.store.path.parent.parent / "worktrees")
+
     def test_doctor_is_read_only_without_live_and_config_command_retained(self):
         from codex_flow.contracts import CapabilityReport
         with patch("codex_flow.cli.load_config", return_value=self.config), patch("codex_flow.cli.probe_environment") as probe:

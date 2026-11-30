@@ -130,3 +130,18 @@ def load_config(repo: Path, overrides: dict[str, object]) -> RunConfig:
         "selected_project_config": project_path if selected is not None else None,
     })
     return RunConfig(repo, budget, policy, MappingProxyType(roles), MappingProxyType(origins), revision_hash)
+
+
+def default_runtime_root() -> Path:
+    """Private state lives below the ordinary user configuration directory."""
+    return Path(os.environ.get("CODEX_FLOW_RUNTIME_ROOT", str(Path.home() / ".codex-flow" / "state")))
+
+
+def prepare_default_runtime_root() -> Path:
+    """Create only the ordinary default config parent; private storage creates state."""
+    root = default_runtime_root()
+    if "CODEX_FLOW_RUNTIME_ROOT" not in os.environ:
+        from .workspace import _safe_path
+        parent = _safe_path(root.parent)
+        parent.mkdir(exist_ok=True)
+    return root

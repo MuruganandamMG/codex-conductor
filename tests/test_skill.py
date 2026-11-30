@@ -61,6 +61,24 @@ class SkillTest(unittest.TestCase):
         self.assertFalse(self.launcher.exists())
         self.assertEqual((runtime / "keep.txt").read_bytes(), b"history")
 
+    def test_default_schema_is_private_state_child_and_custom_override_is_exact(self):
+        from unittest.mock import patch
+        from codex_flow.config import default_runtime_root
+        from codex_flow.controller import _store
+        parent = self.tmp / "home" / ".codex-flow"
+        parent.parent.mkdir(parents=True)
+        with patch("pathlib.Path.home", return_value=self.tmp / "home"), patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(default_runtime_root(), parent / "state")
+            result = install(self.source, self.environment, self.skill, self.launcher)
+            self.assertEqual(Path(result["schema_root"]), parent / "state")
+            store = _store(None, None)
+            self.assertEqual(store.path, parent / "state" / "store.db")
+            (parent / "config.toml").write_text("# ordinary configuration\n")
+            self.assertEqual((parent / "config.toml").read_text(), "# ordinary configuration\n")
+            self.assertEqual(_store(None, self.tmp / "explicit").path, self.tmp / "explicit" / "store.db")
+        with patch.dict(os.environ, {"CODEX_FLOW_RUNTIME_ROOT": str(self.tmp / "environment-state")}):
+            self.assertEqual(default_runtime_root(), self.tmp / "environment-state")
+
     def test_active_schema_lease_blocks_install_without_partial_files(self):
         from codex_flow.privacy import ensure_private_root
         from codex_flow.locks import file_lock, LockBusy
