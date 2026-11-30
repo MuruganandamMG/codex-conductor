@@ -97,10 +97,8 @@ class WorkspaceManager:
         # OS byte locks release on process death; no stale PID-based lock deletion.
         path = _safe_path(common / "codex-flow-admin.lock")
         with path.open("a+b") as stream:
-            stream.seek(0)
-            if not stream.read(1):
-                stream.write(b"0")
-                stream.flush()
+            # Windows can lock past EOF. Do not read the contested byte before
+            # acquiring it: another handle's lock also denies that read.
             deadline = time.monotonic() + 30
             while True:
                 try:
