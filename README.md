@@ -4,6 +4,12 @@
 
 ![Codex Conductor coordinates isolated workers and verifies their changes](docs/images/codex-conductor-hero.png)
 
+### The CLI in action
+
+This terminal preview is rendered from the current checkout's actual `python -m codex_flow --help` output.
+
+![Codex Flow CLI help running in PowerShell](docs/images/cli-help-preview.svg)
+
 > The GitHub repository is named `codex-conductor`. The Python package and command remain `codex-flow`.
 
 Codex Flow uses your existing Codex CLI sign-in. It has no API-key fallback and does not create a separate API billing path.

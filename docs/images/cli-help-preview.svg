@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="420" viewBox="0 0 1120 420" role="img" aria-labelledby="title desc">
+  <title id="title">Codex Flow CLI running in PowerShell</title>
+  <desc id="desc">Terminal preview captured from python -m codex_flow --help.</desc>
+  <rect width="1120" height="420" rx="18" fill="#0b1220"/>
+  <path d="M0 18Q0 0 18 0h1084q18 0 18 18v48H0z" fill="#172337"/>
+  <circle cx="30" cy="33" r="7" fill="#ff6b6b"/><circle cx="54" cy="33" r="7" fill="#ffbd4a"/><circle cx="78" cy="33" r="7" fill="#42d392"/>
+  <text x="560" y="39" text-anchor="middle" fill="#9aabc3" font-family="Segoe UI,Arial,sans-serif" font-size="14">PowerShell · Codex Conductor</text>
+  <g font-family="Cascadia Code,Consolas,monospace" font-size="17">
+    <text x="38" y="105" fill="#48d8ed">PS D:\CLI-Main&gt;</text><text x="205" y="105" fill="#e7eef9">python -m codex_flow --help</text>
+    <text x="38" y="151" fill="#a9b8ce">usage: codex-flow [-h] [--runtime-root RUNTIME_ROOT]</text>
+    <text x="38" y="179" fill="#a9b8ce">                  {config,doctor,start,status,approve,resume,revise,</text>
+    <text x="38" y="207" fill="#a9b8ce">                   pause,cancel,diff,accept,waive,restore,report} ...</text>
+    <text x="38" y="251" fill="#f4a261">Local Codex orchestration with exact plan approval.</text>
+    <text x="38" y="295" fill="#7de0c3">positional commands</text><text x="268" y="295" fill="#a9b8ce">config · doctor · start · status · approve · resume</text>
+    <text x="268" y="322" fill="#a9b8ce">revise · pause · cancel · diff · accept · waive · restore · report</text>
+    <text x="38" y="366" fill="#7de0c3">global option</text><text x="268" y="366" fill="#a9b8ce">--runtime-root RUNTIME_ROOT  private runtime root</text>
+  </g>
+  <text x="1082" y="402" text-anchor="end" fill="#63748d" font-family="Segoe UI,Arial,sans-serif" font-size="12">Captured from the current checkout · CLI help</text>
+</svg>
