@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from .artifacts import write_artifact
@@ -15,8 +16,8 @@ from .codex import run_stage
 from .context import build_context
 from .contracts import (AttemptSpec, ContextBundle, ModelCandidate, ModelSelection,
                         TaskSpec, canonical_data, parse_plan)
-from .graph import _invalidated
-from .integration import integrate_result
+from .graph import _invalidated, _active
+from .integration import integrate_result, reconcile_integration
 from .privacy import ensure_private_root
 from .recovery import latest_event, run_state
 from .review import parse_review
@@ -40,6 +41,8 @@ class Runtime:
         self.env=stage_environment(self.check_env)
         self.skill_paths=dict(skill_paths or {})
         self._reports={}
+        self._advance_locks={}
+        self._parallel_runs=set()
 
     def _append(self,run_id,event):
         run=self.store.read_run(run_id)
@@ -76,20 +79,10 @@ class Runtime:
         from .controller import execute_attempt, execute_planning_attempt, apply_control_requests
         cancellation=asyncio.Event()
         context=replace(context,cancel_event=cancellation)
-        async def watch():
-            while True:
-                if any(item.action=='cancel' and item.applied_at is None for item in self.store.list_control_requests(run_id)):
-                    cancellation.set()
-                await asyncio.sleep(.1)
-        monitor=asyncio.create_task(watch())
-        try:
-            helper=execute_attempt if run_state(self.store.read_run(run_id))=='running' else execute_planning_attempt
-            result=await helper(run_id,task_id,spec,context,store=self.store,runtime_root=self.root,
-                                runner=self.runner,repair=repair)
-        finally:
-            monitor.cancel()
-            try: await monitor
-            except asyncio.CancelledError: pass
+        helper=execute_attempt if run_state(self.store.read_run(run_id))=='running' else execute_planning_attempt
+        options={'parallel_verified':run_id in self._parallel_runs} if helper is execute_attempt else {}
+        result=await helper(run_id,task_id,spec,context,store=self.store,runtime_root=self.root,
+                            runner=self.runner,repair=repair,**options)
         for name,path in (('stdout',result.stdout_path),('stderr',result.stderr_path)):
             if path is not None and path.is_file():
                 reference=write_artifact(self.root/'artifacts',f'{spec.attempt_id}-{name}',path.read_bytes())
@@ -138,6 +131,8 @@ class Runtime:
                    'attempt_id':probe.attempt_id,'status':'available' if available else 'unavailable','error':result.error}
             self._append(run_id,event)
             known[key]=event
+            if run_state(self.store.read_run(run_id)) in ('paused','cancelled','cancelling'):
+                raise RuntimeUnavailable('Run interrupted by user control')
             if available: break
             if result.error not in ('unsupported-model','model-rerouted'):
                 raise RuntimeUnavailable(result.error or 'Compatibility probe failed')
@@ -167,6 +162,8 @@ class Runtime:
         if len(prompt)>60000: raise RuntimeUnavailable('Planning context exceeds bound')
         result=await self._invoke(run_id,'planning',spec,ContextBundle(prompt,config,self.env))
         if result.outcome!='completed' or result.output is None: raise RuntimeUnavailable(result.error or 'Planning failed')
+        if run_state(self.store.read_run(run_id)) in ('paused','cancelled','cancelling'):
+            raise RuntimeUnavailable('Planning interrupted by user control')
         return parse_plan(result.output,config)
 
     def _skills(self,task,source):
@@ -195,7 +192,7 @@ class Runtime:
                                   env=self.check_env,fingerprint_fn=self.workspace_manager.fingerprint,resource_root=self.root)
         fingerprint=self.workspace_manager.fingerprint(workspace)
         manual={event['criterion_id']:event['candidate_fingerprint'] for event in self.store.read_run(run_id).events
-                if event.get('type')=='manual_accepted' and event.get('actor')=='human'}
+                if event.get('type')=='manual_acceptance' and event.get('actor')=='human' and event.get('evidence_ref')}
         status=criteria_status(plan,evidence,manual,fingerprint)
         self._append(run_id,{'type':'checks_recorded','phase':phase,'task_id':None if task is None else task.id,
                              'candidate_fingerprint':fingerprint,'evidence':canonical_data(evidence),'status':status})
@@ -213,6 +210,7 @@ class Runtime:
             'Inspect the current candidate and checks; return the supplied review schema with this exact fingerprint. '+
             'Do not edit files. Findings must name a criterion. Do not credit missing or stale evidence.')
         result=await self._invoke(run_id,task.id,spec,context)
+        if run_state(self.store.read_run(run_id))!='running': raise RuntimeUnavailable('Review interrupted by user control')
         if result.outcome!='completed' or self.workspace_manager.fingerprint(workspace)!=before:
             raise RuntimeUnavailable(result.error or 'Review mutated candidate')
         review=parse_review(result.output,before,task.criterion_ids)
@@ -264,14 +262,38 @@ class Runtime:
                 passed,_,_=await self._checks(run_id,candidate,plan,task=aggregate,phase='combined')
                 return passed
             result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,
-                                          combined_check=combined,plan=plan,expected_parent=head)
+                                          combined_check=combined,plan=plan)
             if result.status!='integrated': self._append(run_id,{'type':'needs_attention','reason':result.reason,'task_id':task_id})
             return
         self._append(run_id,{'type':'needs_attention','reason':'repair-budget-exhausted','task_id':task_id})
 
+    async def _parallel_proven(self,run_id):
+        run=self.store.read_run(run_id)
+        report=await self._report(run.config)
+        gate=latest_event(run,'parallel_compatibility')
+        if (not gate or gate.get('verified') is not True or gate.get('overlap_proven') is not True
+                or gate.get('capacity')!=2 or gate.get('config_revision_hash')!=run.config.revision_hash
+                or gate.get('launcher_hash')!=report.launcher.sha256): return False
+        identities=gate.get('attempt_ids',[])
+        if not isinstance(identities,list) or len(identities)!=2 or len(set(identities))!=2: return False
+        finished={event.get('attempt_id') for event in run.events if event.get('type')=='attempt_finished' and event.get('outcome')=='completed'}
+        owned={event.get('attempt_id') for event in run.events if event.get('type')=='worker_spawned'
+               and type(event.get('pid')) is int and event['pid']>0
+               and type(event.get('creation_filetime')) is int and event['creation_filetime']>0}
+        return set(identities)<=finished&owned
+
     async def dispatch(self,run_id,task_id):
+        return await self.advance(run_id,initial_task=task_id)
+
+    async def advance(self,run_id,*,initial_task=None):
+        async with self._advance_locks.setdefault(run_id,asyncio.Lock()):
+            return await self._advance(run_id,initial_task=initial_task)
+
+    async def _advance(self,run_id,*,initial_task=None):
         try:
-            await self._leaf(run_id,task_id)
+            parallel=await self._parallel_proven(run_id)
+            if parallel: self._parallel_runs.add(run_id)
+            else: self._parallel_runs.discard(run_id)
             while run_state(self.store.read_run(run_id))=='running':
                 run=self.store.read_run(run_id)
                 plan=self._plan(run_id)
@@ -279,20 +301,111 @@ class Runtime:
                 if {task.id for task in plan.tasks}<=accepted:
                     await self.finalize(run_id)
                     return
+                recovered=False
+                prelaunch=[]
+                for identity in sorted(_active(run)-accepted):
+                    if identity==initial_task: continue
+                    state=self.workspace_manager._run(run_id)/('worker-'+identity+'.json')
+                    attempts=[event for event in run.events if event.get('task_id')==identity and event.get('type') in ('attempt_reserved','attempt_finished','worker_spawned')]
+                    if not state.exists() and not attempts:
+                        prelaunch.append(identity)
+                        continue
+                    if state.exists() and attempts and attempts[-1].get('type')=='attempt_finished' and attempts[-1].get('outcome')=='completed':
+                        worker=self.workspace_manager._load(state)
+                        fingerprint=self.workspace_manager.fingerprint(worker)
+                        checkpoints=[]
+                        for path in (self.workspace_manager._run(run_id)/'checkpoints').glob('*.json'):
+                            record=json.loads(path.read_text(encoding='utf-8'))
+                            if record.get('root')==str(worker.root) and _text(worker.repository,'rev-parse',record['commit']+'^{tree}')==fingerprint:
+                                checkpoints.append(record['commit'])
+                        if checkpoints:
+                            task=next(item for item in plan.tasks if item.id==identity)
+                            await self._accept_existing(run_id,task,worker,plan,sorted(checkpoints)[-1])
+                            recovered=True
+                            break
+                    self._append(run_id,{'type':'needs_attention','reason':'interrupted-worker-result-uncertain','task_id':identity})
+                    return
+                if recovered: continue
                 for identity in sorted(_invalidated(run)-accepted):
                     state=self.workspace_manager._run(run_id)/('worker-'+identity+'.json')
                     if not state.exists():
                         self._append(run_id,{'type':'dependent_rebased','task_id':identity,
                                              'integration_commit':_text(self._integration(run_id).root,'rev-parse','HEAD')})
                 run=self.store.read_run(run_id)
-                ready=dispatchable(run,run.config,plan=plan,root=self.root,parallel_verified=False)
+                ready=dispatchable(run,run.config,plan=plan,root=self.root,parallel_verified=parallel)
+                ready=[*prelaunch,*ready][:2 if parallel else 1]
+                if initial_task is not None:
+                    ready=[initial_task,*[identity for identity in ready if identity!=initial_task]][:2 if parallel else 1]
+                    initial_task=None
                 if not ready: return
-                self._append(run_id,{'type':'task_reserved','task_id':ready[0]})
-                await self._leaf(run_id,ready[0])
-        except (RuntimeUnavailable,Unavailable,ValueError,RuntimeError) as error:
+                for identity in ready:
+                    self._append(run_id,{'type':'task_reserved','task_id':identity})
+                async with asyncio.TaskGroup() as batch:
+                    for identity in ready: batch.create_task(self._leaf(run_id,identity))
+        except (RuntimeUnavailable,Unavailable,ValueError,RuntimeError,ExceptionGroup) as error:
             if run_state(self.store.read_run(run_id)) not in ('cancelled','paused','needs_attention'):
                 self._append(run_id,{'type':'needs_attention','reason':type(error).__name__,'detail':str(error)[:1000]})
             raise
+
+    async def resume_manual(self,run_id,task_id=None):
+        run=self.store.read_run(run_id)
+        attention=latest_event(run,'needs_attention')
+        if run_state(run)!='needs_attention' or not attention or attention.get('reason') not in ('criteria-not-verified','final-checks-not-verified'):
+            raise RuntimeUnavailable('Run is not awaiting manual criterion evidence')
+        plan=self._plan(run_id)
+        task=next((item for item in plan.tasks if item.id==task_id),None) if task_id else None
+        if task_id and task is None: raise RuntimeUnavailable('Manual task is not in the current plan')
+        worker=self.workspace_manager._load(self.workspace_manager._run(run_id)/('worker-'+task_id+'.json')) if task else self._integration(run_id)
+        passed,_,status=await self._checks(run_id,worker,plan,task=task,phase='manual-resume')
+        if not passed: raise RuntimeUnavailable('Manual evidence is missing or stale for the exact candidate')
+        self._append(run_id,{'type':'running','reason':'candidate-bound-manual-evidence'})
+        if task is None: return await self.finalize(run_id)
+        result=await self._accept_existing(run_id,task,worker,plan)
+        if result.status!='integrated': return self.store.read_run(run_id)
+        return await self.advance(run_id)
+
+    async def _accept_existing(self,run_id,task,worker,plan,commit=None):
+        task_id=task.id
+        passed,_,status=await self._checks(run_id,worker,plan,task=task,phase='recovered-worker')
+        if not passed:
+            self._append(run_id,{'type':'needs_attention','reason':'criteria-not-verified','task_id':task_id,'status':status})
+            return SimpleNamespace(status='needs_attention')
+        review=await self._review(run_id,task,worker,plan)
+        if not review.accepted:
+            self._append(run_id,{'type':'needs_attention','reason':'review-not-accepted','task_id':task_id})
+            return SimpleNamespace(status='needs_attention')
+        commit=commit or self.workspace_manager.checkpoint(worker,'accepted existing task '+task_id)
+        async def combined(candidate):
+            accepted={event['task_id'] for event in self.store.read_run(run_id).events if event.get('type')=='task_integrated'}|{task_id}
+            applicable=[item for item in plan.tasks if item.id in accepted]
+            aggregate=replace(task,criterion_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.criterion_ids)),
+                              check_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.check_ids)))
+            verified,_,_=await self._checks(run_id,candidate,plan,task=aggregate,phase='combined')
+            return verified
+        result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,combined_check=combined,plan=plan)
+        if result.status!='integrated': self._append(run_id,{'type':'needs_attention','reason':result.reason})
+        return result
+
+    async def reconcile_pending(self,run_id):
+        run=self.store.read_run(run_id)
+        plan=self._plan(run_id)
+        terminal={event.get('intent_id') for event in run.events if event.get('type') in ('task_integrated','integration_needs_attention')}
+        for intent in [event for event in run.events if event.get('type')=='integration_intent' and event.get('intent_id') not in terminal]:
+            task=next((item for item in plan.tasks if item.id==intent['task_id']),None)
+            async def combined(candidate,task=task):
+                aggregate=None
+                if task is not None:
+                    accepted={event['task_id'] for event in self.store.read_run(run_id).events if event.get('type')=='task_integrated'}|{task.id}
+                    applicable=[item for item in plan.tasks if item.id in accepted]
+                    aggregate=replace(task,criterion_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.criterion_ids)),
+                                      check_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.check_ids)))
+                verified,_,_=await self._checks(run_id,candidate,plan,task=aggregate,phase='recovered-combined')
+                return verified
+            result=await reconcile_integration(run_id,intent['intent_id'],store=self.store,
+                                                workspace_manager=self.workspace_manager,combined_check=combined)
+            if result.status!='integrated':
+                return self._append(run_id,{'type':'needs_attention','reason':result.reason})
+        return self.store.read_run(run_id)
 
     async def finalize(self,run_id):
         plan=self._plan(run_id)
@@ -318,6 +431,13 @@ class Runtime:
                 if review.accepted:
                     self._append(run_id,{'type':'completed','candidate_fingerprint':self.workspace_manager.fingerprint(integration),
                                          'integration_commit':_text(integration.root,'rev-parse','HEAD')})
+                    from .report import report_data
+                    report=report_data(run_id,store=self.store,workspace_manager=self.workspace_manager)
+                    reference=write_artifact(self.root/'artifacts','final-report-'+str(uuid4())+'.json',
+                                             json.dumps(report,sort_keys=True,ensure_ascii=False).encode('utf-8'))
+                    self.store.record_artifact(run_id,reference)
+                    self._append(run_id,{'type':'report_recorded','artifact_ref':reference,
+                                         'candidate_fingerprint':self.workspace_manager.fingerprint(integration)})
                     return
                 feedback='Repair final independent findings within the union of original approved write scopes:\n'+json.dumps(canonical_data(review.findings),sort_keys=True)
             repairs=sum(event.get('type')=='final_repair_reserved' for event in self.store.read_run(run_id).events)

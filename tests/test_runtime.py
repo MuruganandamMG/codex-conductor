@@ -8,7 +8,7 @@ from dataclasses import replace
 import _support
 from support.repos import repository,git
 from codex_flow.contracts import (AttemptResult,Budget,CapabilityReport,CheckSpec,Criterion,ExecutionPolicy,
-    Launcher,ModelCandidate,Plan,Requirement,RoleConfig,RunConfig,TaskSpec,canonical_data)
+    Launcher,ModelCandidate,Plan,Requirement,RoleConfig,RunConfig,TaskSpec,ProcessIdentity,canonical_data)
 from codex_flow.controller import start_run,approve_run,advance_run
 from codex_flow.recovery import run_state
 from codex_flow.runtime import create_runtime
@@ -45,6 +45,8 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def runner(self,spec,context):
         self.calls.append(spec)
+        identity=ProcessIdentity(os.getpid(),123456)
+        if context.on_spawn is not None: context.on_spawn(identity)
         # Every inference-like turn must already have a durable charge.
         with self.store._connection() as conn:
             self.assertIsNotNone(conn.execute('SELECT 1 FROM attempts WHERE attempt_id=?',(spec.attempt_id,)).fetchone())
@@ -66,7 +68,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                 self.final_review_failures-=1
                 findings=[{'severity':'medium','location':'file.txt:1','reason':'Fix final integration behavior.','criterion':'c','disposition':'fix'}]
             output={'version':1,'candidate_fingerprint':fingerprint,'outcome':'changes-required' if findings else 'accepted','findings':findings}
-        return AttemptResult(spec.attempt_id,0,'completed',output=output,session_id=str(__import__('uuid').uuid4()))
+        return AttemptResult(spec.attempt_id,0,'completed',output=output,session_id=str(__import__('uuid').uuid4()),identity=identity)
 
     async def start(self):
         runtime=create_runtime(self.store,self.root,workspace_manager=self.manager,runner=self.runner,reporter=self.reporter,env=os.environ)
@@ -123,3 +125,76 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.repair_calls,1)
         self.assertEqual(sum(event.get('type')=='final_repair_reserved' for event in result.events),1)
         self.assertTrue(any(event.get('type')=='checks_recorded' and event.get('phase')=='combined-repair' for event in result.events))
+
+    async def test_positive_persisted_gate_admits_two_overlapping_isolated_workers(self):
+        import asyncio
+        second=TaskSpec('edit2','Update remove.txt',write_scopes=(Path('remove.txt'),),criterion_ids=('c2',),check_ids=('verify2',))
+        check=replace(self.plan.checks[0],id='verify2',argv=(sys.executable,'-c',"from pathlib import Path; assert Path('remove.txt').read_text() == 'updated\\n'"),criterion_ids=('c2',))
+        self.plan=replace(self.plan,tasks=(*self.plan.tasks,second),criteria=(*self.plan.criteria,Criterion('c2','r','Second text updated.')),checks=(*self.plan.checks,check))
+        runtime,run=await self.start()
+        self.assertFalse(await runtime._parallel_proven(run.run_id))
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        gate={'type':'parallel_compatibility','verified':True,'overlap_proven':True,'capacity':2,
+              'config_revision_hash':self.config.revision_hash,'launcher_hash':self.launcher.sha256,
+              'attempt_ids':[spec.attempt_id for spec in self.calls[:2]]}
+        runtime._append(run.run_id,{**gate,'config_revision_hash':'stale'})
+        self.assertFalse(await runtime._parallel_proven(run.run_id))
+        runtime._append(run.run_id,gate)
+        self.assertTrue(await runtime._parallel_proven(run.run_id))
+        arrived=set()
+        both=asyncio.Event()
+        original=runtime.runner
+        async def barrier_runner(spec,context):
+            if not spec.compatibility_probe and spec.selection.role=='implementation':
+                arrived.add(spec.cwd)
+                if len(arrived)==2: both.set()
+                await asyncio.wait_for(both.wait(),timeout=15)
+            return await original(spec,context)
+        runtime.runner=barrier_runner
+        result=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(result),'completed')
+        self.assertEqual(len(arrived),2)
+        self.assertEqual(sum(event.get('type')=='task_integrated' for event in result.events),2)
+        self.assertEqual(result.model_calls,len(self.calls))
+        self.store.check_integrity()
+
+    async def test_manual_resume_uses_exact_existing_candidate_without_reimplementation(self):
+        self.plan=replace(self.plan,tasks=(replace(self.plan.tasks[0],check_ids=()),),criteria=(replace(self.plan.criteria[0],manual=True),),checks=())
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        blocked=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(blocked),'needs_attention')
+        implementations=sum(spec.selection.role=='implementation' for spec in self.calls)
+        worker=self.manager._load(self.manager._run(run.run_id)/'worker-edit.json')
+        fingerprint=self.manager.fingerprint(worker)
+        runtime._append(run.run_id,{'type':'manual_acceptance','actor':'human','criterion_id':'c','candidate_fingerprint':fingerprint,'evidence_ref':'fixture-human-evidence'})
+        await runtime.resume_manual(run.run_id,'edit')
+        self.assertEqual(run_state(self.store.read_run(run.run_id)),'completed')
+        self.assertEqual(sum(spec.selection.role=='implementation' for spec in self.calls),implementations)
+
+    async def test_stale_manual_evidence_never_resumes_or_reimplements(self):
+        self.plan=replace(self.plan,tasks=(replace(self.plan.tasks[0],check_ids=()),),criteria=(replace(self.plan.criteria[0],manual=True),),checks=())
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        before=len(self.calls)
+        runtime._append(run.run_id,{'type':'manual_acceptance','actor':'human','criterion_id':'c','candidate_fingerprint':'stale','evidence_ref':'fixture-human-evidence'})
+        from codex_flow.runtime import RuntimeUnavailable
+        with self.assertRaises(RuntimeUnavailable): await runtime.resume_manual(run.run_id,'edit')
+        self.assertEqual(run_state(self.store.read_run(run.run_id)),'needs_attention')
+        self.assertEqual(len(self.calls),before)
+
+    async def test_ambiguous_existing_worker_is_preserved_without_reimplementation(self):
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        runtime._append(run.run_id,{'type':'task_reserved','task_id':'edit'})
+        integration=runtime._integration(run.run_id)
+        from codex_flow.workspace import _text
+        worker=self.manager.create_worker(run.run_id,self.plan.tasks[0],_text(integration.root,'rev-parse','HEAD'))
+        (worker.root/'file.txt').write_bytes(b'partial uncertain output')
+        await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        result=self.store.read_run(run.run_id)
+        self.assertEqual(run_state(result),'needs_attention')
+        self.assertEqual(result.events[-1]['reason'],'interrupted-worker-result-uncertain')
+        self.assertEqual((worker.root/'file.txt').read_bytes(),b'partial uncertain output')
+        self.assertEqual(len(self.calls),2)
