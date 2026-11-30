@@ -72,3 +72,25 @@ class PrivacyTest(unittest.TestCase):
             for name in ('store.db', 'store.db-wal', 'store.db-shm', '.schema.lock', '.database.lock'):
                 with p.managed_file(root / name, user): pass
         self.assertEqual(before, descriptor(self.parent))
+
+    def test_dangling_database_and_sidecar_symlinks_never_create_outside_targets(self):
+        from codex_flow.store import Store
+        private = self.parent / 'private'
+        ensure_private_root(private)
+        target = self.parent / 'outside.db'
+        link = private / 'store.db'
+        try:
+            os.symlink(target, link)
+        except OSError as error:
+            if getattr(error, 'winerror', None) == 1314:
+                self.skipTest('Windows symlink privilege unavailable')
+            raise
+        with self.assertRaises(OSError): Store(link)
+        self.assertFalse(target.exists())
+        link.unlink()
+        store = Store(link)
+        sidecar = private / 'store.db-wal'
+        os.symlink(target, sidecar)
+        with self.assertRaises(OSError): store.read_run('00000000-0000-0000-0000-000000000000')
+        self.assertFalse(target.exists())
+        sidecar.unlink()

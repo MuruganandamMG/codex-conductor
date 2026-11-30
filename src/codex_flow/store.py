@@ -43,7 +43,7 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         validate_name(self.path.name)
-        existed = self.path.exists()
+        existed = os.path.lexists(self.path)
         with private_root(self.path.parent):
             pass
         with file_lock(self.path.parent / '.schema.lock', exclusive=not existed):
@@ -72,7 +72,7 @@ class Store:
             stack.enter_context(file_lock(self.path.parent / '.database.lock'))
             for suffix in ('', '-wal', '-shm', '-journal'):
                 target = Path(str(self.path) + suffix)
-                if target.exists():
+                if os.path.lexists(target):
                     with managed_file(target, user): pass
             conn = sqlite3.connect(self.path, autocommit=True, timeout=5)
             try:
@@ -239,7 +239,7 @@ class Store:
         # Backups belong to the same pinned private root. No lexical case folding.
         if not os.path.samefile(destination.parent, self.path.parent):
             raise ValueError('Backup destination must be inside the store root')
-        if destination.exists(): raise FileExistsError(destination)
+        if os.path.lexists(destination): raise FileExistsError(destination)
         return destination
 
     @staticmethod
@@ -268,7 +268,7 @@ class Store:
         finally:
             for suffix in ('', '-wal', '-shm', '-journal'):
                 temporary = Path(str(staging) + suffix)
-                if temporary.exists(): temporary.unlink()
+                if os.path.lexists(temporary): temporary.unlink()
 
     def backup(self, destination):
         with self._connection() as source:
@@ -284,7 +284,7 @@ class Store:
                     raise RuntimeError('Workers must be positively cleared before restore')
                 with private_root(self.path.parent) as user, managed_file(source, user):
                     for suffix in ('-wal', '-shm', '-journal'):
-                        if Path(str(source) + suffix).exists():
+                        if os.path.lexists(Path(str(source) + suffix)):
                             raise ValueError('Restore source must be standalone')
                     saved = sqlite3.connect(f'{source.as_uri()}?mode=ro', uri=True, autocommit=True)
                     try:
@@ -338,4 +338,5 @@ _SCHEMA = (
     'CREATE TRIGGER immutable_artifact_update BEFORE UPDATE ON artifacts BEGIN SELECT RAISE(ABORT,\'immutable artifact\'); END',
     'CREATE TRIGGER immutable_artifact_delete BEFORE DELETE ON artifacts BEGIN SELECT RAISE(ABORT,\'immutable artifact\'); END',
 )
+
 
