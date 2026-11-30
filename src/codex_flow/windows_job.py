@@ -78,6 +78,31 @@ def _check(result):
     return result
 
 
+def product_version(executable):
+    """Read a standalone native binary's PE version resource without running it."""
+    version = C.WinDLL("version", use_last_error=True)
+    size_of = version.GetFileVersionInfoSizeW
+    size_of.argtypes, size_of.restype = [W.LPCWSTR, C.POINTER(W.DWORD)], W.DWORD
+    read = version.GetFileVersionInfoW
+    read.argtypes, read.restype = [W.LPCWSTR, W.DWORD, W.DWORD, W.LPVOID], W.BOOL
+    query = version.VerQueryValueW
+    query.argtypes, query.restype = [W.LPVOID, W.LPCWSTR, C.POINTER(W.LPVOID), C.POINTER(W.UINT)], W.BOOL
+    size = _check(size_of(str(executable), None))
+    if size > 4 * 1024 * 1024:
+        raise OSError("version resource exceeds bound")
+    data = C.create_string_buffer(size)
+    _check(read(str(executable), 0, size, data))
+    pointer, length = W.LPVOID(), W.UINT()
+    _check(query(data, "\\", C.byref(pointer), C.byref(length)))
+    if length.value < 13 * 4:
+        raise OSError("invalid version resource")
+    info = C.cast(pointer, C.POINTER(W.DWORD))
+    if info[0] != 0xFEEF04BD:
+        raise OSError("invalid version signature")
+    parts = [info[4] >> 16, info[4] & 0xffff, info[5] >> 16, info[5] & 0xffff]
+    return ".".join(map(str, parts if parts[-1] else parts[:3]))
+
+
 class OwnedProcess:
     def __init__(self, argv: list[str], cwd: Path, env: dict[str, str]):
         # Persistent handles use their own stack. A partial initialization closes
@@ -154,6 +179,7 @@ class OwnedProcess:
             time.sleep(0.01)
 
     def close(self):
+        self.close_job()
         self._resources.close()
 
     def close_job(self):

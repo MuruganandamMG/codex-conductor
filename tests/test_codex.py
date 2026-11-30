@@ -13,7 +13,7 @@ from _support import IsolatedRepositoryTest
 from codex_flow.capabilities import probe_environment
 from codex_flow.codex import run_stage
 from codex_flow.config import load_config
-from codex_flow.contracts import AttemptSpec, ContextBundle, Launcher, ModelCandidate, ModelSelection
+from codex_flow.contracts import AttemptSpec, ContextBundle, Launcher, ModelCandidate, ModelSelection, canonical_data
 from codex_flow import process
 
 
@@ -80,7 +80,8 @@ class StageTests(IsolatedRepositoryTest):
     def test_partial_unknown_and_failed_protocol_outcomes(self):
         cases = {"partial": "invalid-jsonl", "bad-schema": "invalid-output", "no-terminal": "missing-terminal",
                  "unknown-terminal": "unexpected-terminal", "no-final": "missing-output",
-                 "failed": "turn-failed", "duplicate-session": "invalid-session",
+                 "failed": "turn-failed", "quota": "quota-exhausted", "unsupported-model": "unsupported-model",
+                 "rate-limited": "rate-limited", "duplicate-session": "invalid-session",
                  "nonzero": "nonzero-exit", "wrong-session": "session-mismatch"}
         for case, expected in cases.items():
             with self.subTest(case=case):
@@ -109,6 +110,75 @@ class StageTests(IsolatedRepositoryTest):
         result = self.stage("managed-route")
         self.assertEqual(result.error, "unapproved-auth-route")
         self.assertFalse(any("exec" in a for a, _ in self.commands))
+
+    def test_managed_server_discovered_by_effective_inventory_is_disabled(self):
+        result = self.stage("managed-server")
+        self.assertEqual(result.outcome, "completed", result)
+        self.assertIn('mcp_servers={"managed.extra"={enabled=false}}', self.commands[-1][0])
+
+    def test_enforced_feature_or_failed_metadata_blocks_dispatch(self):
+        for case, expected in (("managed-enforced", "worker-controls-unverified"), ("bad-metadata", "discovery-unavailable")):
+            with self.subTest(case=case):
+                self.assertEqual(self.stage(case).error, expected)
+                self.assertFalse(any("exec" in a for a, _ in self.commands))
+
+    def test_effective_credential_store_is_pinned_for_login_and_exec(self):
+        self.assertEqual(self.stage("credential-store").outcome, "completed")
+        for argv, _ in self.commands:
+            if "login" in argv or "exec" in argv:
+                self.assertIn('cli_auth_credentials_store="keyring"', argv)
+
+    def test_worker_reported_block_is_not_success(self):
+        result = self.stage("blocked")
+        self.assertEqual((result.error, result.session_id, result.output["status"]), ("stage-blocked", SESSION, "blocked"))
+
+    def test_sensitive_context_cannot_be_serialized_as_an_attempt_spec(self):
+        self.assertNotIn("unused-sentinel", repr(self.context))
+        self.assertNotIn("unused-sentinel", repr(canonical_data(self.spec)))
+        with self.assertRaises(ValueError):
+            canonical_data(self.context)
+
+    def test_cancellation_forwards_to_real_stage_before_deadline(self):
+        async def scenario():
+            event = asyncio.Event()
+            self.write(self.repo / "case", "stage-sleep")
+            task = asyncio.create_task(run_stage(self.spec, replace(self.context, cancel_event=event)))
+            try:
+                async with asyncio.timeout(5):
+                    while not (self.repo / "exec-ready").exists():
+                        await asyncio.sleep(0.01)
+            finally:
+                event.set()
+            return await asyncio.wait_for(task, 3)
+        result = asyncio.run(scenario())
+        self.assertEqual(result.error, "cancelled")
+        self.assertIsNotNone(result.identity.creation_filetime)
+        self.assertTrue(result.stdout_path.exists())
+
+    def test_whole_stage_timeout_retains_execution_identity_and_logs(self):
+        result = self.stage("stage-sleep", timeout_s=2)
+        self.assertEqual(result.error, "timeout")
+        self.assertIsNotNone(result.identity.creation_filetime)
+        self.assertTrue(result.stderr_path.exists())
+
+    def test_review_and_plan_validate_the_role_specific_payload(self):
+        review = {"version": 1, "candidate_fingerprint": "fixture", "outcome": "accepted", "findings": []}
+        self.context = replace(self.context, prompt=json.dumps(review))
+        result = self.stage("review", selection=replace(self.selection, role="review"))
+        self.assertEqual(result.output, review)
+        plan = {"version": 1, "requirements": [{"id": "r", "description": "fixture"}], "groups": [],
+                "tasks": [{"id": "t", "description": "fixture", "parent_group": None, "dependencies": [],
+                           "write_scopes": [], "interface_contracts": [], "criterion_ids": ["c"], "check_ids": [],
+                           "skills": [], "tools": [], "resources": [], "risk": "low", "priority": 0, "routing_hint": ""}],
+                "criteria": [{"id": "c", "description": "fixture", "requirement_id": "r", "manual": True}], "checks": []}
+        for invalid in (False, True):
+            directory = self.artifacts / str(invalid)
+            directory.mkdir()
+            if invalid:
+                plan["tasks"][0]["dependencies"] = ["t"]
+            self.context = replace(self.context, prompt=json.dumps(plan))
+            result = self.stage("plan", selection=replace(self.selection, role="planning"), artifact_dir=directory)
+            self.assertEqual(result.error, "invalid-output" if invalid else None, result)
 
     def test_required_plugin_tool_blocks_dispatch(self):
         result = self.stage(required_tools=("mcp__fixture__lookup",))

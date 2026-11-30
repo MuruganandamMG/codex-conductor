@@ -1,11 +1,10 @@
-from dataclasses import asdict
 import json
 import os
 from pathlib import Path
 from unittest.mock import patch
 
 from _support import IsolatedRepositoryTest
-from codex_flow.capabilities import discover_launcher, probe_environment, stage_environment
+from codex_flow.capabilities import probe_environment, stage_environment
 from codex_flow.config import load_config
 
 
@@ -56,3 +55,12 @@ class CapabilityTests(IsolatedRepositoryTest):
         for key in ("OPENAI_BASE_URL", "OpenAI_Api_Base", "CODEX_PROFILE", "CHATGPT_BASE_URL", "CODEX_MODEL_PROVIDER"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 stage_environment({key: "fixture"})
+
+    def test_nonlocal_executor_metadata_blocks_before_any_cli_start(self):
+        self.write(self.home / ".codex/environments.toml", 'default="devbox"\n')
+        with patch("codex_flow.process._spawn", side_effect=AssertionError("process started")):
+            self.assertEqual(probe_environment(self.repo, self.config, live=True).failure, "nonlocal-executor")
+
+    def test_controller_retains_system_proxy_for_saved_login(self):
+        self.assertEqual(stage_environment({"https_proxy": "http://proxy.invalid:81"}),
+                         {"HTTPS_PROXY": "http://proxy.invalid:81"})

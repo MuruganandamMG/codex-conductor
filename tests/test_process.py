@@ -1,4 +1,6 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import errno
 import json
 import os
 from pathlib import Path
@@ -41,6 +43,7 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.error, "timeout")
 
     async def test_blocked_stdin_and_busy_output_respect_timeout(self):
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
         result = await asyncio.wait_for(self.run_fixture("blocked-stdin", stdin="x" * 2000000, timeout=1), 5)
         self.assertEqual(result.error, "timeout")
         self.assertGreater(result.stdout_path.stat().st_size, 65536)
@@ -124,6 +127,18 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
             result = await self.run_fixture("noise")
         self.assertEqual(result.error, "log-limit")
         self.assertLessEqual(result.stdout_path.stat().st_size, 8192)
+
+    async def test_disk_failure_terminates_the_live_job(self):
+        from codex_flow import process
+        write_all = process._write_all
+        def full(stream, data):
+            if getattr(stream, "name", None) == str(self.root / "stdout.log"):
+                raise OSError(errno.ENOSPC, "fixture disk full")
+            return write_all(stream, data)
+        with patch.object(process, "_write_all", side_effect=full):
+            result = await self.run_fixture("blocked-stdin")
+        self.assertEqual(result.error, "artifact-io")
+        self.assertIsNotNone(result.identity.creation_filetime)
 
     async def test_check_environment_is_explicit_and_cancellation_is_forwarded(self):
         cancel = asyncio.Event()

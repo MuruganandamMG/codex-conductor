@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "reported",
+        "blocked"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "referenced_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "status",
+    "summary",
+    "referenced_files"
+  ],
+  "additionalProperties": false
+}

@@ -6,10 +6,100 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
+
+
+SESSION = "11111111-2222-4333-8444-555555555555"
+
+
+def codex(args):
+    case = Path("case").read_text(encoding="utf-8") if Path("case").exists() else "success"
+    def emit(obj):
+        print(json.dumps(obj), flush=True)
+    if args == ["--version"]:
+        print("codex-cli 0.172.0")
+        return
+    if "login" in args:
+        print("Logged in using an API key - partial-test-key" if case == "key-status" else "Logged in using ChatGPT",
+              file=sys.stderr)
+        return
+    if "app-server" in args:
+        cfg = {"features": {}}
+        for index, arg in enumerate(args):
+            if arg == "--disable":
+                cfg["features"][args[index + 1]] = False
+            elif arg == "-c":
+                for k, v in tomllib.loads(args[index + 1]).items():
+                    if isinstance(v, dict):
+                        cfg.setdefault(k, {}).update(v)
+                    else:
+                        cfg[k] = v
+        if case == "managed-route":
+            cfg["openai_base_url"] = "https://fixture.invalid"
+        if case == "managed-server":
+            cfg.setdefault("mcp_servers", {}).setdefault("managed.extra", {"enabled": True})
+        if case == "managed-enforced":
+            cfg["features"]["multi_agent_v2"] = True
+        if case == "credential-store":
+            cfg["cli_auth_credentials_store"] = "keyring"
+        if case == "bad-metadata":
+            return 19
+        for line in sys.stdin.buffer:
+            msg = json.loads(line)
+            method = msg["method"]
+            if method == "initialized":
+                continue
+            if method == "initialize":
+                result = {"userAgent": "synthetic"}
+            elif method == "config/read":
+                result = {"config": cfg}
+            elif method == "model/list":
+                result = {"data": [{"model": "fixture-model", "supportedReasoningEfforts": [
+                    {"reasoningEffort": "medium"}]}], "nextCursor": None}
+            else:
+                return 28
+            emit({"id": msg["id"], "result": result})
+        return
+    if "exec" not in args or args[-1] != "-":
+        return 29
+    prompt = sys.stdin.buffer.read().decode("utf-8")
+    if case == "stage-sleep":
+        Path("exec-ready").touch()
+        time.sleep(90)
+    if case == "nonzero":
+        return 17
+    emit({"type": "thread.started", "thread_id": SESSION})
+    if case == "duplicate-session":
+        emit({"type": "thread.started", "thread_id": SESSION})
+    emit({"type": "turn.started"})
+    emit({"type": "progress.notice", "message": "new informational event"})
+    if case == "partial":
+        sys.stdout.write('{"type":')
+        return
+    if case == "unknown-terminal":
+        emit({"type": "run.aborted"})
+    errors = {"failed": "fixture", "quota": "usage_limit_reached",
+              "unsupported-model": "model_not_found", "rate-limited": "rate_limit_exceeded"}
+    if case in errors:
+        emit({"type": "turn.failed", "error": {"message": errors[case]}})
+        return 1
+    if case != "no-final":
+        output = {"version": 1, "status": "reported", "summary": prompt, "referenced_files": []}
+        if case == "bad-schema":
+            output["version"] = True
+        if case == "blocked":
+            output["status"] = "blocked"
+        if case in {"plan", "review"}:
+            output = json.loads(prompt)
+        emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": json.dumps(output)}})
+    if case != "no-terminal":
+        emit({"type": "turn.completed", "usage": {}})
 
 
 def main():
     mode, *args = sys.argv[1:]
+    if mode == "codex":
+        return codex(args)
     if mode == "echo":
         print(json.dumps([args, sys.stdin.buffer.read().decode("utf-8"), os.getcwd()]))
     elif mode == "noise":

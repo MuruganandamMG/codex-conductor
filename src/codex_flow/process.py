@@ -1,8 +1,10 @@
 """Owned native children with explicit environments and bounded binary stream capture."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 import io
+import math
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -16,6 +18,10 @@ _CHECK_BASE = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TMP", "TEM
 
 
 class _LogLimit(Exception):
+    pass
+
+
+class _ArtifactIO(Exception):
     pass
 
 
@@ -62,12 +68,18 @@ def _spawn(argv, cwd, env):
 def _drain(source, sink, limit):
     count = 0
     while data := source.read(_CHUNK):
-        if len(data) > limit - count:
-            _write_all(sink, data[:limit - count])
+        available = limit - count
+        try:
+            _write_all(sink, data[:available])
+        except OSError:
+            raise _ArtifactIO from None
+        if len(data) > available:
             raise _LogLimit
-        _write_all(sink, data)
         count += len(data)
-    sink.flush()
+    try:
+        sink.flush()
+    except OSError:
+        raise _ArtifactIO from None
 
 
 def _write_all(stream, data):
@@ -91,7 +103,7 @@ def _send(stream, data):
 async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
                    stdout, stderr, limit, exchange=None):
     attempt_id = str(uuid4())
-    if timeout_s <= 0:
+    if type(timeout_s) not in (int, float) or not 0 < timeout_s < math.inf:
         return AttemptResult(attempt_id, None, "failed", "invalid-timeout")
     if cancel_event is not None and cancel_event.is_set():
         return AttemptResult(attempt_id, None, "cancelled", "cancelled")
@@ -103,16 +115,19 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
         return AttemptResult(attempt_id, None, "failed", "spawn-failed")
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
+    # Keep an independent termination worker available even when all three
+    # pipe operations are blocked or the caller's executor is saturated.
+    workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="codex-flow-io")
     io_tasks = []
     status = None
     error = None
     try:
-        io_tasks.append(asyncio.create_task(asyncio.to_thread(_drain, child.stderr, stderr, limit)))
+        io_tasks.append(loop.run_in_executor(workers, _drain, child.stderr, stderr, limit))
         if exchange is None:
-            io_tasks.append(asyncio.create_task(asyncio.to_thread(_drain, child.stdout, stdout, limit)))
-            io_tasks.append(asyncio.create_task(asyncio.to_thread(_send, child.stdin, stdin_bytes)))
+            io_tasks.append(loop.run_in_executor(workers, _drain, child.stdout, stdout, limit))
+            io_tasks.append(loop.run_in_executor(workers, _send, child.stdin, stdin_bytes))
         else:
-            io_tasks.append(asyncio.create_task(asyncio.to_thread(exchange, child.stdin, child.stdout)))
+            io_tasks.append(loop.run_in_executor(workers, exchange, child.stdin, child.stdout))
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 error = "cancelled"
@@ -131,7 +146,7 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
             # Descendants may still hold the pipe ends after the root exits.
             # Kill/quiesce the whole job before waiting for EOF on either stream.
             try:
-                await asyncio.to_thread(child.stop_tree)
+                await loop.run_in_executor(workers, child.stop_tree)
             except OSError:
                 error = "ownership-unconfirmed"
                 child.close_job()
@@ -139,12 +154,13 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
             if error is None:
                 for result in results:
                     if isinstance(result, Exception):
-                        error = "log-limit" if isinstance(result, _LogLimit) else "stream-io"
+                        error = {_LogLimit: "log-limit", _ArtifactIO: "artifact-io"}.get(type(result), "stream-io")
                         break
             if status is None:
                 status = child.poll()
         finally:
             child.close()
+            workers.shutdown()
     if error is None and status != 0:
         error = "nonzero-exit"
     outcome = "cancelled" if error == "cancelled" else "failed" if error else "completed"

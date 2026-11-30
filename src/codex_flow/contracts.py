@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 import json
@@ -145,11 +145,11 @@ class AttemptSpec:
 
 @dataclass(frozen=True, slots=True)
 class ContextBundle:
-    prompt: str
+    prompt: str = field(repr=False)
     config: "RunConfig"
     # Transient inputs; persist only the controller-generated attempt spec.
-    env: Mapping[str, str]
-    cancel_event: "asyncio.Event | None" = None
+    env: Mapping[str, str] = field(repr=False)
+    cancel_event: "asyncio.Event | None" = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +247,8 @@ class Plan:
 
 def canonical_data(value: object) -> object:
     """Convert contract records to JSON values, using explicit portable paths."""
+    if isinstance(value, ContextBundle):
+        raise ValueError("Transient stage context cannot be persisted as a process spec")
     if isinstance(value, Path):
         return value.as_posix()
     if is_dataclass(value) and not isinstance(value, type):
