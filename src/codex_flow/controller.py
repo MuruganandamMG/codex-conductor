@@ -66,6 +66,14 @@ def _planned(run: Any) -> tuple[Plan, str]:
     return plan, event["approval_hash"]
 
 
+def _current_approval_inputs(run: Any) -> bool:
+    plan_event = latest_event(run, "plan_ready")
+    baseline = latest_event(run, "baseline_captured")
+    if plan_event is None or baseline is None:
+        return False
+    return plan_event.get("approval_inputs") == canonical_data(_inputs(run.config, baseline["baseline"]))
+
+
 async def start_run(repo: Path, request: str, config: RunConfig, *, store: Store | None = None,
                     runtime_root: Path | None = None, plan: Plan | None = None,
                     planner: Callable[[str, RunConfig], Awaitable[Plan]] | None = None,
@@ -102,6 +110,8 @@ def approve_run(run_id: str, approval_hash: str, *, store: Store | None = None, 
     with storage.claim_run(run_id):
         run = storage.read_run(run_id)
         _, expected = _planned(run)
+        if not _current_approval_inputs(run):
+            raise ApprovalRequired("Instructions, skills or policy changed after planning")
         if approval_hash != expected:
             raise ApprovalRequired("Approval hash does not match the current plan")
         if run_state(run) != "awaiting_approval":
@@ -344,6 +354,8 @@ async def advance_run(run_id: str, *, store: Store | None = None, runtime_root: 
         if run_state(run) in TERMINAL | {"paused", "cancelling"}:
             return run
         plan, expected = _planned(run)
+        if not _current_approval_inputs(run):
+            raise ApprovalRequired("Instructions, skills or policy changed after approval")
         approved = latest_event(run, "approved")
         if approved is None or approved.get("approval_hash") != expected:
             raise ApprovalRequired("Current plan needs matching approval")

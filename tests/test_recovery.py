@@ -88,6 +88,12 @@ class ControllerTest(unittest.TestCase):
             approve_run(run.run_id, old_hash, store=self.store)
         self.assertEqual(revised.model_calls, 0)
 
+    def test_changed_instruction_manifest_invalidates_approval(self):
+        run = self._start()
+        (self.repo / "AGENTS.md").write_text("Changed local guidance", encoding="utf-8")
+        with self.assertRaisesRegex(ApprovalRequired, "changed"):
+            approve_run(run.run_id, run.events[-1]["approval_hash"], store=self.store)
+
     def test_unresolved_worker_requires_attention(self):
         run = self._start()
         class WorkerStore:
