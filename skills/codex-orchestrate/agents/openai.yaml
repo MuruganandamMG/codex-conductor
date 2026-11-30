@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Orchestrate"
+  short_description: "Run approved repository work with codex-flow"
+  default_prompt: "Use $codex-orchestrate to start or resume the requested repository change."

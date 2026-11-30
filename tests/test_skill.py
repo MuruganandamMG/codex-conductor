@@ -1,0 +1,84 @@
+import contextlib
+import io
+import os
+import shutil
+from pathlib import Path
+import tempfile
+import unittest
+import subprocess
+import sys
+
+import _support
+from codex_flow.installer import install, uninstall
+
+
+class SkillTest(unittest.TestCase):
+    def setUp(self):
+        self.source = Path(__file__).resolve().parents[1]
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.environment = self.tmp / "environment with spaces"
+        self.skill = self.tmp / "skills" / "codex-orchestrate"
+        self.launcher = self.tmp / "bin" / "codex-flow.cmd"
+
+    def test_dry_run_has_no_mutations_and_foreign_collisions_are_preserved(self):
+        result = install(self.source, self.environment, self.skill, self.launcher, dry_run=True)
+        self.assertTrue(result["dry_run"])
+        self.assertFalse(self.environment.exists())
+        self.skill.mkdir(parents=True)
+        (self.skill / "SKILL.md").write_text("foreign skill")
+        with self.assertRaises(FileExistsError):
+            install(self.source, self.environment, self.skill, self.launcher, dry_run=False, schema_root=self.tmp / "runtime")
+        self.assertEqual((self.skill / "SKILL.md").read_text(), "foreign skill")
+
+    def test_isolated_install_help_upgrade_and_uninstall_preserve_run_data(self):
+        runtime = self.tmp / "run-data"
+        runtime.mkdir()
+        (runtime / "keep.txt").write_bytes(b"history")
+        result = install(self.source, self.environment, self.skill, self.launcher, dry_run=False, schema_root=self.tmp / "runtime")
+        python = self.environment / "Scripts" / "python.exe"
+        completed = subprocess.run([str(python), "-B", "-m", "codex_flow", "--help"], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("doctor", completed.stdout)
+        powershell = shutil.which("pwsh") or shutil.which("powershell")
+        if powershell:
+            from codex_flow.store import Store
+            from codex_flow.contracts import RunConfig, Budget, ExecutionPolicy
+            store = Store(self.tmp / "runtime" / "store.db")
+            run = store.create_run(RunConfig(self.tmp, Budget(), ExecutionPolicy(), {}, {}, "installed-fixture"), "query")
+            env = {**os.environ, "CODEX_FLOW_TEST_LAUNCHER": str(self.launcher), "CODEX_FLOW_TEST_RUN": run.run_id,
+                   "CODEX_FLOW_RUNTIME_ROOT": str(self.tmp / "runtime")}
+            script = "& $env:CODEX_FLOW_TEST_LAUNCHER status $env:CODEX_FLOW_TEST_RUN --json\nexit $LASTEXITCODE"
+            fresh = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+                                   env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertIn(run.run_id, fresh.stdout)
+        self.assertNotIn("allow_implicit_invocation: false", (self.skill / "agents/openai.yaml").read_text())
+        upgraded = install(self.source, self.environment, self.skill, self.launcher, dry_run=False, schema_root=self.tmp / "runtime")
+        self.assertTrue(Path(upgraded["backup"]).is_dir())
+        uninstall(self.environment, dry_run=False)
+        self.assertFalse(self.environment.exists())
+        self.assertFalse(self.skill.exists())
+        self.assertFalse(self.launcher.exists())
+        self.assertEqual((runtime / "keep.txt").read_bytes(), b"history")
+
+    def test_active_schema_lease_blocks_install_without_partial_files(self):
+        from codex_flow.privacy import ensure_private_root
+        from codex_flow.locks import file_lock, LockBusy
+        schema = self.tmp / "runtime"
+        ensure_private_root(schema)
+        with file_lock(schema / ".schema.lock", exclusive=False):
+            with self.assertRaises(LockBusy):
+                install(self.source, self.environment, self.skill, self.launcher, dry_run=False, schema_root=schema)
+        self.assertFalse(self.environment.exists())
+        self.assertFalse(self.skill.exists())
+
+    def test_modified_owned_launcher_is_preserved(self):
+        install(self.source, self.environment, self.skill, self.launcher, dry_run=False, schema_root=self.tmp / "runtime")
+        self.launcher.write_text("foreign replacement")
+        with self.assertRaises(ValueError):
+            uninstall(self.environment, dry_run=False)
+        self.assertTrue(self.environment.is_dir())
+        self.assertEqual(self.launcher.read_text(), "foreign replacement")
+
+
+if __name__ == "__main__": unittest.main()

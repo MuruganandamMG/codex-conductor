@@ -1,29 +1,238 @@
+"""Literal-argument CLI; protected lifecycle decisions stay in controller APIs."""
 import argparse
+import asyncio
 from collections.abc import Sequence
+import hashlib
 import json
+import os
 from pathlib import Path
+from uuid import UUID, uuid4
 
+from .capabilities import probe_environment
 from .config import load_config
-from .contracts import canonical_data
+from .contracts import canonical_data, parse_plan
+from .recovery import latest_event, run_state
+from .report import redact
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="codex-flow", description="Local Codex orchestration.")
+class InvocationError(ValueError): pass
+class _Parser(argparse.ArgumentParser):
+    def error(self, message): raise InvocationError(message)
+
+
+def _parser():
+    parser = _Parser(prog="codex-flow", description="Local Codex orchestration with exact plan approval.")
+    parser.add_argument("--runtime-root", type=Path, help="private runtime root")
     commands = parser.add_subparsers(dest="command")
-    config_command = commands.add_parser("config", help="show the resolved configuration revision")
-    config_command.add_argument("--repo", type=Path, default=Path.cwd(), help="repository directory (default: current directory)")
-    config_command.add_argument("--project-config", type=Path, help="use this project TOML file for the new revision")
-    args = parser.parse_args(argv)
-    if args.command is None:
-        parser.print_help()
-        return 0
+    for command in ("config", "doctor", "start"):
+        child = commands.add_parser(command)
+        child.add_argument("--repo", type=Path, default=Path.cwd())
+        if command in ("config", "start"):
+            child.add_argument("--project-config", type=Path)
+        if command == "doctor": child.add_argument("--live", action="store_true")
+        if command == "start":
+            child.add_argument("--request-file", type=Path, required=True)
+            child.add_argument("--plan-file", type=Path, help="validated plan JSON instead of invoking a planner")
+    for command in ("status", "approve", "resume", "revise", "pause", "cancel", "diff", "accept", "waive", "restore", "report"):
+        child = commands.add_parser(command)
+        child.add_argument("run_id")
+        if command == "status": child.add_argument("--json", action="store_true")
+        if command == "approve": child.add_argument("--plan-hash", required=True)
+        if command == "revise": child.add_argument("--config", type=Path, required=True)
+        if command == "accept":
+            child.add_argument("--criterion", required=True)
+            child.add_argument("--candidate")
+            child.add_argument("--evidence-file", type=Path, required=True)
+        if command == "waive":
+            child.add_argument("--finding", required=True)
+            child.add_argument("--candidate", required=True)
+            child.add_argument("--reason-file", type=Path, required=True)
+        if command == "restore":
+            child.add_argument("--task", required=True)
+            child.add_argument("--checkpoint", required=True)
+        if command == "report": child.add_argument("--destination", type=Path)
+        if command == "diff": child.add_argument("--destination", type=Path)
+    return parser
 
-    overrides = {"project_config": args.project_config} if args.project_config else {}
-    try:
-        config = load_config(args.repo, overrides)
-    except ValueError as error:
-        config_command.error(str(error))
-    settings = canonical_data(config)
-    settings["initial_model_processes"] = config.initial_model_processes
-    print(json.dumps(settings, indent=2, sort_keys=True))
+
+def _read(path, label):
+    from .workspace import _safe_path
+    path = _safe_path(path)
+    if not path.is_file() or path.stat().st_size > 1024 * 1024:
+        raise InvocationError(label + " must be a regular UTF-8 file no larger than 1 MiB")
+    content = path.read_text(encoding="utf-8")
+    if not content.strip(): raise InvocationError(label + " must not be empty")
+    return content
+
+
+def _print(value): print(json.dumps(redact(canonical_data(value)), indent=2, sort_keys=True))
+
+
+def _summary(run):
+    event = latest_event(run, "plan_ready")
+    return {"run_id": run.run_id, "state": run_state(run), "version": run.version,
+            "approval_hash": event.get("approval_hash") if event else None,
+            "plan": event.get("plan") if event else None,
+            "model_calls": run.model_calls, "repair_calls": run.repair_calls}
+
+
+def _exit(run):
+    state = run_state(run)
+    if state == "awaiting_approval": return 2
+    if state == "cancelled": return 5
+    if state in ("paused", "needs_attention", "cancelling", "created"): return 3
+    if state == "failed": return 4
     return 0
+
+
+def _decision_workspace(run, manager, *, task_id=None):
+    if task_id:
+        from .privacy import validate_name
+        validate_name(task_id)
+        state = manager._run(run.run_id) / ("worker-" + task_id + ".json")
+        if state.is_file():
+            workspace = manager._load(state)
+            manager._owned(workspace, worker=True)
+            return workspace
+    return manager._load(manager._run(run.run_id) / "integration.json")
+
+
+def _human_accept(run_id, criterion_id, candidate, evidence, *, store, manager):
+    from .artifacts import write_artifact
+    if os.environ.get("CODEX_FLOW_WORKER") or os.environ.get("CODEX_FLOW_WORKER_RUN_ID"):
+        raise PermissionError("Workers cannot record human decisions")
+    with store.claim_run(run_id):
+        run = store.read_run(run_id)
+        event = latest_event(run, "plan_ready")
+        if event is None: raise InvocationError("Run has no current plan")
+        criterion = next((item for item in event["plan"]["criteria"] if item["id"] == criterion_id), None)
+        if criterion is None or not criterion.get("manual"):
+            raise InvocationError("Acceptance requires an explicit manual criterion")
+        task = next((item for item in event["plan"]["tasks"] if criterion_id in item["criterion_ids"]), None)
+        workspace = _decision_workspace(run, manager, task_id=task["id"] if task else None)
+        current = manager.fingerprint(workspace)
+        if candidate is not None and candidate != current: raise InvocationError("Acceptance candidate is stale")
+        data = evidence.encode("utf-8")
+        digest = hashlib.sha256(data).hexdigest()
+        reference = write_artifact(store.path.parent / "artifacts", "acceptance-" + uuid4().hex + ".txt", data)
+        store.record_artifact(run_id, reference)
+        run = store.read_run(run_id)
+        if manager.fingerprint(workspace) != current:
+            raise InvocationError("Acceptance candidate changed while evidence was recorded")
+        return store.transition(run_id, run.version, {"type": "manual_acceptance", "criterion_id": criterion_id,
+            "candidate_fingerprint": current, "evidence_ref": reference, "evidence_hash": digest, "actor": "human"})
+
+
+def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, workspace_manager=None,
+         planner=None, dispatch=None, attempt_factory=None, runtime=None) -> int:
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+        if args.command is None:
+            parser.print_help()
+            return 0
+        if (os.environ.get("CODEX_FLOW_WORKER") or os.environ.get("CODEX_FLOW_WORKER_RUN_ID")) and (args.command not in ("doctor", "config") or (args.command == "doctor" and args.live)):
+            raise InvocationError("Workers cannot administer controller runs")
+        if hasattr(args, "run_id") and str(UUID(args.run_id)) != args.run_id:
+            raise InvocationError("Use an explicit canonical run UUID")
+        if args.command in ("config", "doctor", "start"):
+            overrides = {"project_config": args.project_config} if getattr(args, "project_config", None) else {}
+            config = load_config(args.repo, overrides)
+            if args.command == "config":
+                settings = canonical_data(config)
+                settings["initial_model_processes"] = config.initial_model_processes
+                _print(settings)
+                return 0
+            if args.command == "doctor":
+                if args.live: print("Live checks consume account usage; bounded disposable probes requested.")
+                report = probe_environment(args.repo, config, live=args.live)
+                _print(report)
+                return 3 if getattr(report, "failure", None) else 0
+        from . import controller
+        from .workspace import WorkspaceManager
+        storage = controller._store(store, args.runtime_root or runtime_root)
+        root = args.runtime_root or runtime_root or storage.path.parent
+        manager = workspace_manager or WorkspaceManager(root)
+        if args.command == "start":
+            request = _read(args.request_file, "Request")
+            plan = parse_plan(json.loads(_read(args.plan_file, "Plan")), config) if args.plan_file else None
+            if runtime is None and planner is None and plan is None:
+                from .runtime import create_runtime
+                runtime = create_runtime(storage, root, workspace_manager=manager)
+            kwargs = dict(store=storage, runtime_root=root, workspace_manager=manager, planner=planner, plan=plan)
+            if runtime is not None: kwargs["runtime"] = runtime
+            run = asyncio.run(controller.start_run(args.repo, request, config, **kwargs))
+            _print(_summary(run))
+            return _exit(run)
+        run = storage.read_run(args.run_id)
+        if args.command == "status":
+            _print(_summary(run))
+            return 0
+        if args.command in ("pause", "cancel"):
+            request_id = controller.submit_control(args.run_id, args.command, store=storage)
+            _print({"run_id": args.run_id, "action": args.command, "status": "requested", "request_id": request_id,
+                    "stopped_confirmed": False})
+            return 0
+        if args.command == "approve":
+            run = controller.approve_run(args.run_id, args.plan_hash, store=storage)
+        elif args.command == "revise":
+            run = controller.revise_run(args.run_id, args.config, store=storage)
+        elif args.command == "resume":
+            if run_state(run) in ("awaiting_approval", "completed", "cancelled", "failed", "needs_attention"):
+                _print(_summary(run))
+                return _exit(run)
+            if dispatch is None and attempt_factory is None and runtime is None:
+                from .runtime import create_runtime
+                runtime = create_runtime(storage, root, workspace_manager=manager)
+            kwargs = dict(store=storage, runtime_root=root, dispatch=dispatch, attempt_factory=attempt_factory, resume=True)
+            if runtime is not None: kwargs["runtime"] = runtime
+            run = asyncio.run(controller.advance_run(args.run_id, **kwargs))
+        elif args.command == "accept":
+            run = _human_accept(args.run_id, args.criterion, args.candidate, _read(args.evidence_file, "Acceptance evidence"), store=storage, manager=manager)
+        elif args.command == "waive":
+            from .review import waive_finding
+            review = latest_event(run, "review_recorded")
+            workspace = _decision_workspace(run, manager, task_id=review.get("task_id") if review else None)
+            waive_finding(args.run_id, args.finding, args.candidate, _read(args.reason_file, "Waiver reason"), store=storage,
+                          current_fingerprint=manager.fingerprint(workspace))
+            run = storage.read_run(args.run_id)
+        elif args.command == "restore":
+            with storage.claim_run(args.run_id):
+                run = storage.read_run(args.run_id)
+                if run_state(run) in ("running", "cancelling"): raise InvocationError("Pause and reconcile owned workers before restore")
+                if hasattr(storage, "list_workers") and storage.list_workers(args.run_id): raise InvocationError("Owned workers remain unresolved")
+                from .privacy import validate_name
+                validate_name(args.task)
+                workspace = manager._load(manager._run(args.run_id) / ("worker-" + args.task + ".json"))
+                manager.restore(workspace, args.checkpoint)
+                run = storage.transition(args.run_id, run.version, {"type": "workspace_restored", "task_id": args.task, "checkpoint": args.checkpoint})
+        elif args.command == "diff":
+            workspace = manager._load(manager._run(args.run_id) / "integration.json")
+            destination = args.destination or manager._run(args.run_id) / "candidate.patch"
+            manager.export_patch(workspace, destination)
+            _print({"run_id": args.run_id, "patch": str(destination), "candidate_fingerprint": manager.fingerprint(workspace)})
+            return 0
+        elif args.command == "report":
+            from .report import render_report
+            destination = args.destination or manager._run(args.run_id) / ("report-" + uuid4().hex + ".json")
+            render_report(args.run_id, destination, store=storage, workspace_manager=manager)
+            _print({"run_id": args.run_id, "report": str(destination)})
+            return 0
+        _print(_summary(run))
+        return _exit(run) if args.command in ("resume", "revise") else 0
+    except SystemExit as error:
+        return int(error.code or 0)
+    except Exception as error:
+        from .controller import ApprovalRequired, RunNotReady
+        if isinstance(error, ApprovalRequired):
+            _print({"error": "approval-required", "detail": str(error)})
+            return 2
+        from .runtime import RuntimeUnavailable
+        if isinstance(error, (RunNotReady, RuntimeUnavailable)):
+            _print({"error": "needs-attention", "detail": str(error)})
+            return 3
+        if isinstance(error, (ValueError, KeyError, PermissionError, FileNotFoundError)):
+            _print({"error": "invalid-invocation", "detail": str(error)})
+            return 64
+        _print({"error": "command-failed", "category": type(error).__name__})
+        return 4
