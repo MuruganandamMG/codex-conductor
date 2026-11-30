@@ -231,6 +231,17 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
     def exchange(stdin, raw_stdout):
         nonlocal requirements
         remaining = _METADATA_LIMIT
+        def unique_members(pairs):
+            value = {}
+            for key, member in pairs:
+                if key in value:
+                    raise ValueError("duplicate metadata member")
+                value[key] = member
+            return value
+
+        def invalid_constant(_):
+            raise ValueError("invalid metadata constant")
+
         with stdin, io.BufferedReader(raw_stdout) as stdout:
             def send(payload):
                 stdin.write(json.dumps(payload).encode("utf-8") + b"\n")
@@ -246,10 +257,16 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
                     remaining -= len(line)
                     if not line.endswith(b"\n") or remaining < 0:
                         break
-                    response = json.loads(line)
-                    if "id" not in response and isinstance(response.get("method"), str):
+                    response = json.loads(line.decode("utf-8"), object_pairs_hook=unique_members,
+                                          parse_constant=invalid_constant)
+                    if not isinstance(response, dict):
+                        break
+                    if (set(response) <= {"method", "params"} and isinstance(response.get("method"), str)
+                            and response["method"] and (response.get("params") is None
+                                                        or isinstance(response["params"], (dict, list)))):
                         continue
-                    if response.get("id") == ident and isinstance(response.get("result"), dict) and "error" not in response:
+                    if (set(response) == {"id", "result"} and type(response["id"]) is int
+                            and response["id"] == ident and isinstance(response["result"], dict)):
                         return response["result"]
                     break
                 raise ValueError("invalid metadata response")

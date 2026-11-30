@@ -7,6 +7,7 @@ import io
 import math
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .contracts import AttemptResult
@@ -34,7 +35,18 @@ def is_credential_name(name: str) -> bool:
 
 def check_environment(env, allowed_environment):
     allowed = {key.upper() for key in allowed_environment} | _CHECK_BASE
-    return {k: v for k, v in env.items() if k.upper() in allowed and not is_credential_name(k)}
+    def has_url_credentials(value):
+        # Inspect all allowlisted values: connection URLs can use arbitrary names
+        # and driver-qualified schemes, and userinfo may contain encoded secrets.
+        if "://" not in value:
+            return False
+        try:
+            return "@" in urlsplit(value).netloc
+        except ValueError:
+            return True
+
+    return {k: v for k, v in env.items() if k.upper() in allowed
+            and not is_credential_name(k) and not has_url_credentials(v)}
 
 
 def _spawn(argv, cwd, env):

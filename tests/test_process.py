@@ -151,6 +151,22 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
             "env": {"SystemRoot": "windows", "My_Setting": "fixture"}, "cancel_event": cancel,
         })
 
+    async def test_rereview_check_child_receives_no_url_credentials(self):
+        secrets = {
+            "DaTaBaSe_Url": "postgresql://fixture:password-sentinel@localhost/db",
+            "CUSTOM_ENDPOINT": "custom+driver://fixture:encoded%40sentinel@localhost/db",
+            "REDIS_URL": "redis://:redis-sentinel@localhost/0",
+        }
+        safe = {"PUBLIC_DATABASE": "postgresql://localhost/db", "SETTING": "fixture-setting"}
+        result = await run_check_process([sys.executable, str(FIXTURE), "environment"], self.root, 4,
+                                         self.root, env={**self.env, **secrets, **safe},
+                                         allowed_environment=(*secrets, *safe))
+        self.assertEqual(result.outcome, "completed", result)
+        received = json.loads(result.stdout_path.read_bytes())
+        self.assertTrue({k.upper() for k in secrets}.isdisjoint(k.upper() for k in received))
+        self.assertEqual({k: received[k] for k in safe}, safe)
+        self.assertNotIn("sentinel", result.stdout_path.read_text())
+
     @unittest.skipUnless(os.name == "nt", "requires native Windows job objects")
     async def test_review_post_creation_identity_failure_confirms_cleanup_or_quarantines(self):
         from codex_flow import windows_job as win

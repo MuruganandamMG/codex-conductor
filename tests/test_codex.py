@@ -215,6 +215,27 @@ class StageTests(IsolatedRepositoryTest):
         self.assertEqual(self.stage().error, "managed-policy-conflict")
         self.assertFalse(any("exec" in a for a, _ in self.commands))
 
+    def test_rereview_ambiguous_or_malformed_metadata_never_dispatches(self):
+        wires = [
+            '{"id":3,"result":{"requirements":{"allowedSandboxModes":["read-only"]},"requirements":null}}',
+            '{"id":3,"result":{"requirements":{"featureRequirements":{"shell_tool":true,"shell_tool":false}}}}',
+            '{"id":3,"result":{"requirements":{}},"result":{"requirements":null}}',
+            '{"id":2,"id":3,"result":{"requirements":null}}',
+            '[]', 'null',
+            '{"id":3.0,"result":{"requirements":null}}',
+            '{"id":3,"method":"notice","result":{"requirements":null}}',
+            '{"id":3,"error":null,"result":{"requirements":null}}',
+            '{"method":"notice","result":{"requirements":null}}\n{"id":3,"result":{"requirements":null}}',
+        ]
+        for i, wire in enumerate(wires):
+            with self.subTest(wire=wire):
+                self.commands.clear()
+                target = self.artifacts / str(i)
+                target.mkdir()
+                self.write(self.repo / "requirements-wire.json", wire)
+                self.assertEqual(self.stage(artifact_dir=target).error, "discovery-unavailable")
+                self.assertFalse(any("exec" in a for a, _ in self.commands))
+
     def test_review_required_shell_needs_positive_effective_feature(self):
         cfg = replace(self.config, policy=replace(self.config.policy, allowed_tools=("shell",)))
         self.context = replace(self.context, config=cfg)

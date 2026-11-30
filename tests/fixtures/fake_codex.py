@@ -58,6 +58,10 @@ def codex(args):
             elif method == "configRequirements/read":
                 if "params" in msg:
                     return 30
+                raw_fixture = Path("requirements-wire.json")
+                if raw_fixture.exists():
+                    print(raw_fixture.read_text(encoding="utf-8"), flush=True)
+                    continue
                 result = {"supportsIndependentSpeedModes": True, "requirements": None}
                 fixture = Path("requirements-response.json")
                 if fixture.exists():
@@ -132,6 +136,8 @@ def main():
         return codex(args)
     if mode == "echo":
         print(json.dumps([args, sys.stdin.buffer.read().decode("utf-8"), os.getcwd()]))
+    elif mode == "environment":
+        print(json.dumps(dict(os.environ)))
     elif mode == "noise":
         payload = b"x" * (1024 * 1024)
         writer = threading.Thread(target=sys.stderr.buffer.write, args=(payload,))
