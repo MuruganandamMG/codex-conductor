@@ -29,6 +29,8 @@ class WorkspaceTest(unittest.TestCase):
         git(self.repo, "add", "file.txt")
         (self.repo / "file.txt").write_bytes(b"unstaged\n")
         (self.repo / "remove.txt").unlink()
+        (self.repo / "renamed.txt").write_bytes(b"renamed\n")
+        git(self.repo, "add", "remove.txt", "renamed.txt")
         (self.repo / "space name.bin").write_bytes(bytes(range(256)))
         (self.repo / "secret.env").write_bytes(b"private")
         before = self.source_state()
@@ -93,6 +95,57 @@ class WorkspaceTest(unittest.TestCase):
         from dataclasses import replace
         with self.assertRaises(WorkspaceError):
             self.manager.fingerprint(replace(baseline, root=self.repo))
+
+    def test_distinct_checkpoint_ownership_and_changed_dependency_rejected(self):
+        baseline = self.manager.capture_baseline(self.repo, self.run)
+        one = self.manager.create_worker(self.run, SimpleNamespace(id="one"), baseline.baseline)
+        two = self.manager.create_worker(self.run, SimpleNamespace(id="two"), baseline.baseline)
+        first = self.manager.checkpoint(one, "same")
+        second = self.manager.checkpoint(two, "same")
+        self.assertNotEqual(first, second)
+        with self.assertRaises(WorkspaceError):
+            self.manager.restore(two, first)
+        with self.assertRaises(WorkspaceError):
+            self.manager.create_worker(self.run, SimpleNamespace(id="one"), first)
+        (one.root / "secret.env").write_bytes(b"preserve ignored")
+        self.manager.restore(one, first)
+        self.assertEqual((one.root / "secret.env").read_bytes(), b"preserve ignored")
+
+    def test_junction_outside_root_rejected_without_reading_target(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_bytes(b"outside-private")
+        link = self.repo / "escape"
+        import os
+        import subprocess
+        if os.name == "nt":
+            result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                                    capture_output=True)
+            if result.returncode:
+                self.skipTest("junction creation unavailable")
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        self.addCleanup(lambda: link.rmdir() if os.name == "nt" else link.unlink())
+        with self.assertRaisesRegex(WorkspaceError, "junction|outside-root"):
+            self.manager.capture_baseline(self.repo, self.run)
+        self.assertEqual((outside / "secret.txt").read_bytes(), b"outside-private")
+
+    def test_worker_materialization_crash_reconciles_exact_bytes(self):
+        baseline = self.manager.capture_baseline(self.repo, self.run)
+        original = self.manager._checkout_bytes
+        with patch.object(self.manager, "_checkout_bytes", side_effect=RuntimeError("crash")):
+            with self.assertRaises(RuntimeError):
+                self.manager.create_worker(self.run, SimpleNamespace(id="crash"), baseline.baseline)
+        worker = self.manager.create_worker(self.run, SimpleNamespace(id="crash"), baseline.baseline)
+        self.assertEqual((worker.root / "file.txt").read_bytes(), b"original\n")
+
+    def test_runtime_inside_source_and_foreign_commit_rejected(self):
+        with self.assertRaisesRegex(WorkspaceError, "separate"):
+            WorkspaceManager(self.repo / "runtime").capture_baseline(self.repo, self.run)
+        baseline = self.manager.capture_baseline(self.repo, self.run)
+        original_head = git(self.repo, "rev-parse", "HEAD").decode().strip()
+        with self.assertRaisesRegex(WorkspaceError, "descended"):
+            self.manager.create_worker(self.run, SimpleNamespace(id="foreign"), original_head)
 
     def test_nested_repo_and_gitlink_rejected(self):
         repository(self.repo / "nested")
