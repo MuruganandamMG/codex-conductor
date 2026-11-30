@@ -115,3 +115,20 @@ class CheckRunnerTests(unittest.IsolatedAsyncioTestCase):
         result, = await self.run_specs((unsafe,), replay=True)
         self.assertEqual(result.status, 'interrupted')
         self.assertIsNone(result.stdout_path)
+
+    async def test_cancelled_check_is_interrupted_and_credentials_are_filtered(self):
+        import asyncio, os
+        from codex_flow.checks import run_checks
+        event = asyncio.Event()
+        event.set()
+        check = self.spec('import time; time.sleep(20)')
+        result, = await self.run_specs((check,), cancel_event=event)
+        self.assertEqual(result.status, 'interrupted')
+        self.assertEqual(result.error, 'cancelled')
+        safe = replace(self.spec('import os; print(os.getenv("MYSQL_PWD"))', check_id='safe'),
+                       environment=('MYSQL_PWD',))
+        result, = await run_checks((safe,), self.workspace, self.run_id, approved_checks=(safe,),
+            artifact_root=self.logs, env={**os.environ, 'MYSQL_PWD': 'harmless-sentinel'},
+            fingerprint_fn=self.manager.fingerprint)
+        self.assertEqual(result.status, 'passed')
+        self.assertEqual(result.stdout_path.read_text().strip(), 'None')

@@ -42,7 +42,7 @@ class CheckEvidence:
 async def run_checks(checks: tuple[CheckSpec, ...], workspace, run_id: str, *,
                      approved_checks: tuple[CheckSpec, ...], artifact_root: Path,
                      env: Mapping[str, str], fingerprint_fn=None,
-                     resource_root: Path | None = None, replay: bool = False
+                     resource_root: Path | None = None, replay: bool = False, cancel_event=None
                      ) -> list[CheckEvidence]:
     from .process import check_environment, run_check_process
     if fingerprint_fn is None:
@@ -96,10 +96,12 @@ async def run_checks(checks: tuple[CheckSpec, ...], workspace, run_id: str, *,
             started = datetime.now(timezone.utc).isoformat()
             start = time.monotonic()
             attempt = await run_check_process([executable, *check.argv[1:]], cwd,
-                check.timeout_seconds, directory, env=dict(env), allowed_environment=check.environment)
+                check.timeout_seconds, directory, env=dict(env), allowed_environment=check.environment,
+                cancel_event=cancel_event)
             elapsed = time.monotonic() - start
             after = await asyncio.to_thread(fingerprint_fn, workspace)
-            status = ('source-mutated' if after != current else
+            status = ('interrupted' if attempt.outcome == 'cancelled' else
+                      'source-mutated' if after != current else
                       'passed' if attempt.outcome == 'completed' and attempt.exit_code == 0 else 'failed')
             hashes = []
             for path in (attempt.stdout_path, attempt.stderr_path):
