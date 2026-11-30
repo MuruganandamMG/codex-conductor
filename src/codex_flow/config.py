@@ -122,6 +122,7 @@ def load_config(repo: Path, overrides: dict[str, object]) -> RunConfig:
             origins.update((f"{name}.{tier}", origin) for tier in pools)
 
     revision_hash = canonical_hash({
+        "repo": repo,
         "budget": budget,
         "policy": policy,
         "roles": roles,

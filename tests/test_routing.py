@@ -10,14 +10,15 @@ from codex_flow.routing import select_model
 class RoutingTests(IsolatedRepositoryTest):
     def setUp(self):
         super().setUp()
-        self.config = load_config(self.repo, {"roles": {"implementation": {
+        self.overrides = {"roles": {"implementation": {
             "normal": [
                 {"model": "ordinary", "effort": "low"},
                 {"model": "approved-fallback", "effort": "low"},
                 {"model": "second-fallback", "effort": "low"},
             ],
             "strong": [{"model": "approved-strong", "effort": "high"}],
-        }}})
+        }}}
+        self.config = load_config(self.repo, self.overrides)
         self.task = TaskSpec(id="T1", description="Implement module")
         self.primary = ModelCandidate("ordinary", "low", "available", "probe-1")
         self.fallback = ModelCandidate("approved-fallback", "low", "available", "probe-2")
@@ -101,5 +102,14 @@ class RoutingTests(IsolatedRepositoryTest):
     def test_route_requires_evidence_for_current_config_revision(self):
         report = self.report(self.primary, config_revision_hash="different-revision")
         selection = select_model(self.task, "implementation", report, self.config)
+        self.assertIsNone(selection.candidate)
+        self.assertEqual(selection.reason, "unverified-config-revision")
+
+    def test_routing_rejects_positive_capability_evidence_from_another_repository(self):
+        another_repo = self.repo.with_name("another-repo")
+        another_repo.mkdir()
+        config = load_config(another_repo, self.overrides)
+        report = self.report(self.primary)
+        selection = select_model(self.task, "implementation", report, config)
         self.assertIsNone(selection.candidate)
         self.assertEqual(selection.reason, "unverified-config-revision")

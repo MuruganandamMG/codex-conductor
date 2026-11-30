@@ -59,6 +59,15 @@ class ConfigTests(IsolatedRepositoryTest):
         self.write(self.project_config, "# Display note\nbudget = { max_model_calls=50 }\n")
         self.assertEqual(load_config(self.repo, {}).revision_hash, first.revision_hash)
 
+    def test_revision_uses_the_canonical_repository_scope(self):
+        first = load_config(self.repo, {})
+        child = self.repo / "child"
+        child.mkdir()
+        other = self.repo.with_name("different-repo")
+        other.mkdir()
+        self.assertEqual(load_config(child / "..", {}).revision_hash, first.revision_hash)
+        self.assertNotEqual(load_config(other, {}).revision_hash, first.revision_hash)
+
     def test_nonpositive_noninteger_and_unknown_budgets_fail(self):
         for name, value in [
             ("max_repairs_per_task", 0), ("max_model_calls", -1),

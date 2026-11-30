@@ -1,7 +1,9 @@
 from copy import deepcopy
 from dataclasses import fields, replace
 import json
+import os
 from pathlib import Path
+import unittest
 
 from _support import IsolatedRepositoryTest
 
@@ -41,7 +43,7 @@ class PlanTests(IsolatedRepositoryTest):
         group, = plan.groups
         check, = plan.checks
         self.assertEqual(task.parent_group, group.id)
-        self.assertEqual(task.write_scopes, (Path("src/module.py"),))
+        self.assertEqual([scope.as_posix() for scope in task.write_scopes], ["src/Module.py"])
         self.assertEqual(task.interface_contracts, ("export main()",))
         self.assertEqual(task.criterion_ids, ("C1",))
         self.assertEqual(task.check_ids, ("K1",))
@@ -117,6 +119,70 @@ class PlanTests(IsolatedRepositoryTest):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 self.payload["tasks"][0]["write_scopes"] = [path]
                 parse_plan(self.payload, self.config)
+
+    def test_resolved_case_aliases_keep_the_filesystem_spelling_and_hash(self):
+        self.write(self.repo / "src" / "Module.py", "module\n")
+        first = parse_plan(self.payload, self.config)
+        alias = "SRC\\.\\MODULE.PY" if os.name == "nt" else "src/./Module.py"
+        self.payload["tasks"][0]["write_scopes"] = [alias, "src/Module.py"]
+        second = parse_plan(self.payload, self.config)
+        inputs = ApprovalInputs("baseline", "policy", "checks", "routing", "instructions", "skills", "config")
+        self.assertEqual([scope.as_posix() for scope in second.tasks[0].write_scopes], ["src/Module.py"])
+        self.assertEqual(plan_hash(first, inputs), plan_hash(second, inputs))
+
+    def test_unicode_scopes_and_check_directories_keep_distinct_targets(self):
+        first_name, second_name = "\u0130", "i\u0307"
+        for name in (first_name, second_name):
+            (self.repo / name).mkdir()
+            self.write(self.repo / "src" / f"{name}.py", name)
+
+        inputs = ApprovalInputs("baseline", "policy", "checks", "routing", "instructions", "skills", "config")
+        self.payload["tasks"][0]["write_scopes"] = [f"src/{first_name}.py"]
+        self.payload["checks"][0]["cwd"] = first_name
+        first = parse_plan(self.payload, self.config)
+        self.assertEqual(first.tasks[0].write_scopes[0].as_posix(), f"src/{first_name}.py")
+        self.assertEqual(first.checks[0].cwd.as_posix(), first_name)
+        first_hash = plan_hash(first, inputs)
+
+        self.payload["tasks"][0]["write_scopes"] = [f"src/{second_name}.py"]
+        self.assertNotEqual(first_hash, plan_hash(parse_plan(self.payload, self.config), inputs))
+        self.payload["tasks"][0]["write_scopes"] = [f"src/{first_name}.py", f"src/{second_name}.py"]
+        both = parse_plan(self.payload, self.config)
+        self.assertCountEqual([scope.as_posix() for scope in both.tasks[0].write_scopes], [
+            f"src/{first_name}.py", f"src/{second_name}.py",
+        ])
+
+        self.payload["tasks"][0]["write_scopes"] = [f"src/{first_name}.py"]
+        self.payload["checks"][0]["cwd"] = second_name
+        self.assertNotEqual(first_hash, plan_hash(parse_plan(self.payload, self.config), inputs))
+
+    @unittest.skipUnless(os.name == "nt", "requires a Windows directory junction")
+    def test_directory_junction_cannot_resolve_to_a_distinct_case_alias_of_the_repository(self):
+        from _winapi import CreateJunction
+
+        repo = self.repo / "\u0130"
+        outside = self.repo / "i\u0307"
+        repo.mkdir()
+        self.write(outside / "module.py", "outside\n")
+        CreateJunction(str(outside), str(repo / "escape"))
+        self.payload["tasks"][0]["write_scopes"] = ["escape/module.py"]
+        config = load_config(repo, {})
+        with self.assertRaisesRegex(ValueError, "outside the repository"):
+            parse_plan(self.payload, config)
+
+    def test_rejects_json_escaped_lone_surrogate_during_parsing(self):
+        decoded_text = json.loads(r'"sentinel-hidden-value\ud800"')
+        for section, key, value in [
+            ("tasks", "description", decoded_text),
+            ("tasks", "write_scopes", [decoded_text]),
+            ("checks", "argv", ["python", decoded_text]),
+        ]:
+            with self.subTest(field=key):
+                payload = deepcopy(self.payload)
+                payload[section][0][key] = value
+                with self.assertRaisesRegex(ValueError, "valid UTF-8") as error:
+                    parse_plan(payload, self.config)
+                self.assertNotIn("sentinel-hidden-value", str(error.exception))
 
     def test_check_accepts_argv_and_worktree_relative_cwd_only(self):
         for setting, value in [

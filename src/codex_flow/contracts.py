@@ -218,6 +218,10 @@ def plan_hash(plan: Plan, inputs: ApprovalInputs) -> str:
 def _text(value: object, name: str, *, optional: bool = False) -> str:
     if not isinstance(value, str) or "\x00" in value or (not optional and not value.strip()):
         raise ValueError(f"{name} must be a string" if optional else f"{name} must be a nonblank string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{name} must be valid UTF-8 text") from None
     return value
 
 
@@ -275,10 +279,17 @@ def _path(value: object, name: str, repo: Path) -> Path:
             raise ValueError(f"{name} contains an unsafe Windows path component")
     relative = Path(*windows_path.parts)
     try:
-        resolved = (repo / relative).resolve().relative_to(repo)
+        resolved = (repo / relative).resolve()
     except (OSError, RuntimeError, ValueError):
-        raise ValueError(f"{name} resolves outside the repository or cannot be resolved") from None
-    return Path(*(part.lower() for part in resolved.parts))
+        raise ValueError(f"{name} cannot be resolved") from None
+    # The filesystem supplies canonical spelling for existing components.
+    # WindowsPath comparisons apply Python lowercasing, which can equate distinct names.
+    root_length = len(repo.parts)
+    if resolved.parts[:root_length] != repo.parts:
+        raise ValueError(f"{name} resolves outside the repository")
+    relative = Path(*resolved.parts[root_length:])
+    _text(relative.as_posix(), name)
+    return relative
 
 
 def _parent_group(data: dict[str, object]) -> str | None:
@@ -288,10 +299,8 @@ def _parent_group(data: dict[str, object]) -> str | None:
 
 def _task(value: object, config: RunConfig) -> TaskSpec:
     data = _object(value, "task", (field.name for field in fields(TaskSpec)))
-    scopes = tuple(sorted(
-        {_path(path, "write_scopes", config.repo) for path in _list(data.get("write_scopes", []), "write_scopes")},
-        key=Path.as_posix,
-    ))
+    paths = (_path(path, "write_scopes", config.repo) for path in _list(data.get("write_scopes", []), "write_scopes"))
+    scopes = {path.as_posix(): path for path in paths}
     tools = _strings(data.get("tools", []), "tools")
     if not set(tools).issubset(config.policy.allowed_tools):
         raise ValueError("Task requests tools outside the execution policy")
@@ -303,7 +312,7 @@ def _task(value: object, config: RunConfig) -> TaskSpec:
         description=_text(data.get("description"), "task.description"),
         parent_group=_parent_group(data),
         dependencies=_strings(data.get("dependencies", []), "dependencies", ids=True),
-        write_scopes=scopes,
+        write_scopes=tuple(scopes[name] for name in sorted(scopes)),
         interface_contracts=_strings(data.get("interface_contracts", []), "interface_contracts"),
         criterion_ids=_strings(data.get("criterion_ids", []), "criterion_ids", ids=True),
         check_ids=_strings(data.get("check_ids", []), "check_ids", ids=True),
