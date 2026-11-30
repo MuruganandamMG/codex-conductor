@@ -44,6 +44,17 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(advanced.events[-1], {"type": "task_reserved", "task_id": "a"})
         self.assertEqual(advanced.model_calls, 0)
 
+    def test_runtime_plan_events_preserve_version_before_plan_ready(self):
+        class Runtime:
+            async def plan(inner, run_id, request, config, baseline):
+                current = self.store.read_run(run_id)
+                self.store.transition(run_id, current.version, {"type": "attempt_finished", "task_id": "planning"})
+                return self.plan
+        run = asyncio.run(start_run(self.repo, "change file", self.config, store=self.store,
+                                    runtime_root=self.private, runtime=Runtime()))
+        self.assertEqual([item["type"] for item in run.events],
+                         ["baseline_captured", "attempt_finished", "plan_ready"])
+
     def test_pause_cancel_are_durable_and_idempotent(self):
         run = self._start()
         approve_run(run.run_id, run.events[-1]["approval_hash"], store=self.store)
