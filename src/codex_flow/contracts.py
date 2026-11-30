@@ -492,3 +492,26 @@ def parse_plan(payload: dict[str, object], config: RunConfig) -> Plan:
     )
     _check_references(plan)
     return plan
+
+
+@dataclass(frozen=True, slots=True)
+class RunRecord:
+    run_id: str
+    config: RunConfig
+    request_ref: str
+    version: int
+    model_calls: int
+    repair_calls: int
+    created_at: str
+    updated_at: str
+    events: tuple[dict[str, object], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ControlRequest:
+    request_id: str
+    run_id: str
+    action: Literal['pause', 'cancel']
+    requested_at: str
+    observed_at: str | None = None
+    applied_at: str | None = None

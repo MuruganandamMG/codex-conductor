@@ -27,3 +27,18 @@ class ArtifactsTest(unittest.TestCase):
         for name in ("../escape", "C:/escape", "a:b", "NUL.txt", "name.", "a\\b"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 write_artifact(self.root, name, b"evidence")
+
+    def test_reference_detects_corruption_and_registry_does_not_infer_success(self):
+        from codex_flow.store import Store
+        from test_store import config
+        store = Store(self.root / 'store.db')
+        run = store.create_run(config(self.root), 'request')
+        artifacts = self.root / 'artifacts'
+        reference = write_artifact(artifacts, 'accepted', b'evidence')
+        store.record_artifact(run.run_id, reference)
+        write_artifact(artifacts, 'unaccepted', b'orphan')
+        self.assertEqual(store.reconcile_artifacts(run.run_id), ('unaccepted',))
+        self.assertEqual(store.read_run(run.run_id).events, ())
+        (artifacts / 'accepted').write_bytes(b'corrupted')
+        with self.assertRaises(OSError): store.reconcile_artifacts(run.run_id)
+        store.check_integrity()
