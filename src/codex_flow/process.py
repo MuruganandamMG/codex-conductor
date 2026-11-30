@@ -1,0 +1,181 @@
+"""Owned native children with explicit environments and bounded binary stream capture."""
+import asyncio
+from contextlib import ExitStack
+from dataclasses import replace
+import io
+import os
+from pathlib import Path
+from uuid import uuid4
+
+from .contracts import AttemptResult
+
+
+MAX_STREAM_BYTES = 32 * 1024 * 1024
+_CHUNK = 65536
+_CHECK_BASE = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TMP", "TEMP"}
+
+
+class _LogLimit(Exception):
+    pass
+
+
+def is_credential_name(name: str) -> bool:
+    upper = name.upper()
+    return (any(word in upper for word in ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "API_KEY",
+                                           "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "AUTH", "COOKIE"))
+            or upper in {"OPENAI_FEDERATION_RULE_ID", "SSH_ASKPASS", "GIT_ASKPASS"})
+
+
+def check_environment(env, allowed_environment):
+    allowed = {key.upper() for key in allowed_environment} | _CHECK_BASE
+    return {k: v for k, v in env.items() if k.upper() in allowed and not is_credential_name(k)}
+
+
+def _spawn(argv, cwd, env):
+    if os.name != "nt":
+        raise NotImplementedError("Windows job ownership is required")
+    from .windows_job import OwnedProcess
+    if (not argv or any(not isinstance(arg, str) or "\x00" in arg for arg in argv)
+            or not argv[0] or not cwd.is_absolute()):
+        raise ValueError("invalid command")
+    keys = set()
+    for key, value in env.items():
+        if not key or "=" in key or "\0" in key or "\0" in value or key.upper() in keys:
+            raise ValueError("invalid environment")
+        keys.add(key.upper())
+    executable = Path(argv[0])
+    if not executable.is_absolute():
+        if executable.name != argv[0]:
+            executable = cwd / executable
+        else:
+            # Resolve a literal .exe only from the caller's PATH. No parent PATH,
+            # current-directory implicit lookup or shell/batch fallback.
+            search = next((v for k, v in env.items() if k.upper() == "PATH"), "")
+            name = argv[0] if executable.suffix else argv[0] + ".exe"
+            executable = next((p / name for entry in search.split(os.pathsep)
+                               if (p := Path(entry)).is_absolute() and (p / name).is_file()), None)
+    if executable is None or executable.suffix.lower() != ".exe" or not executable.is_file():
+        raise ValueError("native executable required")
+    return OwnedProcess([str(executable.resolve()), *argv[1:]], cwd, env)
+
+
+def _drain(source, sink, limit):
+    count = 0
+    while data := source.read(_CHUNK):
+        if len(data) > limit - count:
+            _write_all(sink, data[:limit - count])
+            raise _LogLimit
+        _write_all(sink, data)
+        count += len(data)
+    sink.flush()
+
+
+def _write_all(stream, data):
+    pending = memoryview(data)
+    while pending:
+        written = stream.write(pending)
+        if not written:
+            raise OSError("incomplete write")
+        pending = pending[written:]
+
+
+def _send(stream, data):
+    with stream:
+        try:
+            if data:
+                _write_all(stream, data)
+        except BrokenPipeError:
+            pass
+
+
+async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
+                   stdout, stderr, limit, exchange=None):
+    attempt_id = str(uuid4())
+    if timeout_s <= 0:
+        return AttemptResult(attempt_id, None, "failed", "invalid-timeout")
+    if cancel_event is not None and cancel_event.is_set():
+        return AttemptResult(attempt_id, None, "cancelled", "cancelled")
+    try:
+        child = _spawn(argv, cwd, env)
+    except NotImplementedError:
+        return AttemptResult(attempt_id, None, "failed", "ownership-unsupported")
+    except (OSError, ValueError):
+        return AttemptResult(attempt_id, None, "failed", "spawn-failed")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    io_tasks = []
+    status = None
+    error = None
+    try:
+        io_tasks.append(asyncio.create_task(asyncio.to_thread(_drain, child.stderr, stderr, limit)))
+        if exchange is None:
+            io_tasks.append(asyncio.create_task(asyncio.to_thread(_drain, child.stdout, stdout, limit)))
+            io_tasks.append(asyncio.create_task(asyncio.to_thread(_send, child.stdin, stdin_bytes)))
+        else:
+            io_tasks.append(asyncio.create_task(asyncio.to_thread(exchange, child.stdin, child.stdout)))
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                error = "cancelled"
+                break
+            if any(task.done() and task.exception() for task in io_tasks):
+                break
+            status = child.poll()
+            if status is not None:
+                break
+            if loop.time() >= deadline:
+                error = "timeout"
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        try:
+            # Descendants may still hold the pipe ends after the root exits.
+            # Kill/quiesce the whole job before waiting for EOF on either stream.
+            try:
+                await asyncio.to_thread(child.stop_tree)
+            except OSError:
+                error = "ownership-unconfirmed"
+                child.close_job()
+            results = await asyncio.gather(*io_tasks, return_exceptions=True)
+            if error is None:
+                for result in results:
+                    if isinstance(result, Exception):
+                        error = "log-limit" if isinstance(result, _LogLimit) else "stream-io"
+                        break
+            if status is None:
+                status = child.poll()
+        finally:
+            child.close()
+    if error is None and status != 0:
+        error = "nonzero-exit"
+    outcome = "cancelled" if error == "cancelled" else "failed" if error else "completed"
+    return AttemptResult(attempt_id, status, outcome, error, child.identity)
+
+
+async def run_process(argv: list[str], cwd: Path, stdin_text: str | None, timeout_s: int,
+                      artifact_dir: Path, *, env: dict[str, str],
+                      cancel_event: asyncio.Event | None = None) -> AttemptResult:
+    stdout_path, stderr_path = artifact_dir / "stdout.log", artifact_dir / "stderr.log"
+    with ExitStack() as stack:
+        try:
+            stdout = stack.enter_context(stdout_path.open("xb", buffering=0))
+            stderr = stack.enter_context(stderr_path.open("xb", buffering=0))
+        except OSError:
+            return AttemptResult(str(uuid4()), None, "failed", "artifact-io")
+        data = stdin_text.encode("utf-8") if stdin_text is not None else b""
+        result = await _execute(argv, cwd, data, timeout_s, env=env, cancel_event=cancel_event,
+                                stdout=stdout, stderr=stderr, limit=MAX_STREAM_BYTES)
+        return replace(result, stdout_path=stdout_path, stderr_path=stderr_path)
+
+
+async def private_capture(argv, cwd, timeout_s, *, env, cancel_event=None, exchange=None):
+    """Bounded memory only for login and protocol metadata; never persist these streams."""
+    with io.BytesIO() as stdout, io.BytesIO() as stderr:
+        result = await _execute(argv, cwd, b"", timeout_s, env=env, cancel_event=cancel_event,
+                                stdout=stdout, stderr=stderr, limit=1024 * 1024, exchange=exchange)
+        return result, stdout.getvalue(), stderr.getvalue()
+
+
+async def run_check_process(argv, cwd, timeout_s, artifact_dir, *, env, allowed_environment=(),
+                            cancel_event=None):
+    return await run_process(argv, cwd, None, timeout_s, artifact_dir,
+                             env=check_environment(env, allowed_environment), cancel_event=cancel_event)

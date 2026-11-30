@@ -1,0 +1,137 @@
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import _support
+from codex_flow.process import run_process, run_check_process
+
+
+FIXTURE = Path(__file__).with_name("fixtures") / "fake_codex.py"
+
+
+class ProcessTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "space & ` λ"
+        self.root.mkdir()
+        self.env = {key: os.environ[key] for key in ("SystemRoot", "PATH") if key in os.environ}
+
+    async def run_fixture(self, mode, *args, stdin=None, timeout=8, cancel=None):
+        return await run_process([sys.executable, str(FIXTURE), mode, *args], self.root,
+                                 stdin, timeout, self.root, env=self.env, cancel_event=cancel)
+
+    async def test_literal_argv_and_utf8_stdin(self):
+        args = ["a b", 'a"b', "a&b", "$(noop)", "`hello`", "Ω", "", "end\\"]
+        result = await self.run_fixture("echo", *args, stdin="こんにちは\n")
+        self.assertEqual(result.outcome, "completed", result)
+        self.assertEqual(json.loads(result.stdout_path.read_bytes()), [args, "こんにちは\n", str(self.root)])
+
+    async def test_both_streams_drain_concurrently(self):
+        result = await self.run_fixture("noise")
+        self.assertEqual(result.exit_code, 0)
+        for path in (result.stdout_path, result.stderr_path):
+            self.assertEqual(path.stat().st_size, 1024 * 1024)
+
+    async def test_timeout_and_nonzero_exit_are_distinct(self):
+        result = await self.run_fixture("sleep", timeout=1)
+        self.assertEqual(result.error, "timeout")
+
+    async def test_blocked_stdin_and_busy_output_respect_timeout(self):
+        result = await asyncio.wait_for(self.run_fixture("blocked-stdin", stdin="x" * 2000000, timeout=1), 5)
+        self.assertEqual(result.error, "timeout")
+        self.assertGreater(result.stdout_path.stat().st_size, 65536)
+        self.assertGreater(result.stderr_path.stat().st_size, 65536)
+
+    async def wait_ready(self, names):
+        async with asyncio.timeout(6):
+            while not all((self.root / n).exists() and (self.root / n).stat().st_size for n in names):
+                await asyncio.sleep(0.01)
+
+    async def check_tree(self, parent):
+        import ctypes as C
+        from ctypes import wintypes as W
+        from codex_flow import windows_job as win
+        open_process = win._function("OpenProcess", W.HANDLE, W.DWORD, W.BOOL, W.DWORD)
+        cancel = asyncio.Event()
+        worker = asyncio.create_task(self.run_fixture("tree", parent, cancel=cancel, timeout=10))
+        handles = []
+        try:
+            await self.wait_ready([parent, "child", "grandchild"])
+            for name in (parent, "child", "grandchild"):
+                pid = int((self.root / name).read_text())
+                handle = open_process(0x100000 | 0x1000, False, pid)
+                self.assertTrue(handle)
+                handles.append(handle)
+                self.assertEqual(win._wait(handle, 0), 258)
+            times = [C.c_uint64() for _ in range(4)]
+            self.assertTrue(win._times(handles[0], *(C.byref(t) for t in times)))
+            if parent == "exiting-parent":
+                (self.root / "exit").touch()
+            else:
+                cancel.set()
+            result = await asyncio.wait_for(worker, 5)
+            self.assertEqual(result.identity.creation_filetime, times[0].value)
+            self.assertEqual(result.outcome, "completed" if parent == "exiting-parent" else "cancelled")
+            self.assertEqual([win._wait(h, 0) for h in handles], [0, 0, 0])
+        finally:
+            cancel.set()
+            await worker
+            for handle in handles:
+                win._close(handle)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows job objects")
+    async def test_immediate_spawning_child_and_grandchild_die_on_cancel(self):
+        await self.check_tree("parent")
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows job objects")
+    async def test_normal_parent_exit_terminates_descendants_holding_streams(self):
+        await self.check_tree("exiting-parent")
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows job objects")
+    async def test_job_assignment_failure_prevents_execution(self):
+        from codex_flow import windows_job as win
+        real_set = win._set_attr
+        def fail_job(*args):
+            return 0 if args[2] == 0x2000D else real_set(*args)
+        with patch.object(win, "_set_attr", side_effect=fail_job), patch.object(win, "_create") as creation:
+            result = await self.run_fixture("tree", "parent")
+        self.assertEqual(result.error, "spawn-failed")
+        creation.assert_not_called()
+        self.assertFalse((self.root / "parent").exists())
+
+    async def test_native_launch_never_uses_a_shell(self):
+        with patch("subprocess.Popen", side_effect=AssertionError("must use native shell-free creation")):
+            result = await self.run_fixture("echo", "| cat", "> output.txt")
+        self.assertEqual(result.outcome, "completed")
+        self.assertFalse((self.root / "output.txt").exists())
+
+    async def test_exit_status_preserved(self):
+        result = await self.run_fixture("nonzero")
+        self.assertEqual((result.exit_code, result.error), (17, "nonzero-exit"))
+
+    async def test_never_overwrite_old_artifacts(self):
+        first = await self.run_fixture("nonzero")
+        second = await self.run_fixture("echo")
+        self.assertEqual(second.error, "artifact-io")
+        self.assertEqual(first.stdout_path.read_bytes(), b"")
+
+    async def test_log_limit(self):
+        with patch("codex_flow.process.MAX_STREAM_BYTES", 8192):
+            result = await self.run_fixture("noise")
+        self.assertEqual(result.error, "log-limit")
+        self.assertLessEqual(result.stdout_path.stat().st_size, 8192)
+
+    async def test_check_environment_is_explicit_and_cancellation_is_forwarded(self):
+        cancel = asyncio.Event()
+        with patch("codex_flow.process.run_process") as runner:
+            await run_check_process([sys.executable], self.root, 4, self.root, env={
+                "SystemRoot": "windows", "My_Setting": "fixture", "Gh_ToKeN": "harmless",
+                "openai_api_key": "harmless", "UNREQUESTED": "unused",
+            }, allowed_environment=("MY_SETTING", "GH_TOKEN", "OPENAI_API_KEY"), cancel_event=cancel)
+        self.assertEqual(runner.call_args.kwargs, {
+            "env": {"SystemRoot": "windows", "My_Setting": "fixture"}, "cancel_event": cancel,
+        })

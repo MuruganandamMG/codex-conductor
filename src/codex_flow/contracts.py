@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from graphlib import CycleError, TopologicalSorter
@@ -81,6 +82,8 @@ class CapabilityReport:
     candidates: tuple[ModelCandidate, ...] = ()
     failure: str | None = None
     config_revision_hash: str | None = None
+    launcher: "Launcher | None" = None
+    catalog_pairs: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         pairs = {(candidate.model, candidate.effort) for candidate in self.candidates}
@@ -98,6 +101,55 @@ class ModelSelection:
     provider: str | None
     auth_mode: str | None
     config_revision_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class Launcher:
+    executable: Path
+    sha256: str
+    version: str
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessIdentity:
+    pid: int
+    # Windows FILETIME from the process handle. Never use a PID alone for recovery.
+    creation_filetime: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptResult:
+    attempt_id: str
+    exit_code: int | None
+    outcome: Literal["completed", "failed", "cancelled"]
+    error: str | None = None
+    identity: ProcessIdentity | None = None
+    stdout_path: Path | None = None
+    stderr_path: Path | None = None
+    session_id: str | None = None
+    output: dict[str, object] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptSpec:
+    attempt_id: str
+    selection: ModelSelection
+    launcher: Launcher
+    cwd: Path
+    artifact_dir: Path
+    timeout_s: int
+    expected_session_id: str | None = None
+    required_tools: tuple[str, ...] = ()
+    compatibility_probe: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ContextBundle:
+    prompt: str
+    config: "RunConfig"
+    # Transient inputs; persist only the controller-generated attempt spec.
+    env: Mapping[str, str]
+    cancel_event: "asyncio.Event | None" = None
 
 
 @dataclass(frozen=True, slots=True)
