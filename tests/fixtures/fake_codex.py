@@ -36,6 +36,9 @@ def codex(args):
                         cfg[k] = v
         if case == "managed-route":
             cfg["openai_base_url"] = "https://fixture.invalid"
+        if case in ("standard-chatgpt-base", "custom-chatgpt-base"):
+            cfg["chatgpt_base_url"] = ("https://chatgpt.com/backend-api/" if
+                case == "standard-chatgpt-base" else "https://fixture.invalid/")
         if case == "managed-server":
             cfg.setdefault("mcp_servers", {}).setdefault("managed.extra", {"enabled": True})
         if case == "managed-enforced":

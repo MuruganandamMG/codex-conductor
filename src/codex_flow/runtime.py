@@ -1,0 +1,353 @@
+"""Production model/workspace bridge. Construction never dispatches inference."""
+from __future__ import annotations
+import asyncio
+from dataclasses import replace
+import inspect
+import json
+import os
+from pathlib import Path
+from uuid import uuid4
+
+from .artifacts import write_artifact
+from .capabilities import probe_environment, stage_environment, Unavailable
+from .checks import run_checks, criteria_status
+from .codex import run_stage
+from .context import build_context
+from .contracts import (AttemptSpec, ContextBundle, ModelCandidate, ModelSelection,
+                        TaskSpec, canonical_data, parse_plan)
+from .graph import _invalidated
+from .integration import integrate_result
+from .privacy import ensure_private_root
+from .recovery import latest_event, run_state
+from .review import parse_review
+from .routing import select_model
+from .scheduler import dispatchable
+from .workspace import WorkspaceManager, _text, _git
+
+
+class RuntimeUnavailable(RuntimeError): pass
+
+
+class Runtime:
+    def __init__(self, store, runtime_root, *, workspace_manager=None, runner=run_stage,
+                 reporter=probe_environment, env=None, skill_paths=None):
+        self.store=store
+        self.root=Path(runtime_root)
+        self.workspace_manager=workspace_manager or WorkspaceManager(self.root)
+        self.runner=runner
+        self.reporter=reporter
+        self.check_env=dict(os.environ if env is None else env)
+        self.env=stage_environment(self.check_env)
+        self.skill_paths=dict(skill_paths or {})
+        self._reports={}
+
+    def _append(self,run_id,event):
+        run=self.store.read_run(run_id)
+        return self.store.transition(run_id,run.version,event)
+
+    def _integration(self,run_id):
+        return self.workspace_manager._load(self.workspace_manager._run(run_id)/'integration.json')
+
+    def _plan(self,run_id):
+        run=self.store.read_run(run_id)
+        event=latest_event(run,'plan_ready')
+        if event is None: raise RuntimeUnavailable('Validated plan is unavailable')
+        return parse_plan(event['plan'],run.config)
+
+    async def _report(self,config):
+        if config.revision_hash not in self._reports:
+            report=await asyncio.to_thread(self.reporter,config.repo,config,True)
+            if inspect.isawaitable(report): report=await report
+            if report.failure or report.launcher is None or (report.provider,report.auth_mode)!=('openai','chatgpt'):
+                raise RuntimeUnavailable(report.failure or 'Unverified CLI/authentication')
+            if report.config_revision_hash!=config.revision_hash: raise RuntimeUnavailable('Configuration evidence is stale')
+            self._reports[config.revision_hash]=report
+        return self._reports[config.revision_hash]
+
+    def _spec(self,selection,report,workspace,config,*,probe=False,tools=()):
+        identity=str(uuid4())
+        directory=self.root/('attempt-'+identity)
+        ensure_private_root(directory)
+        return AttemptSpec(identity,selection,report.launcher,workspace.root,directory,
+                           min(config.budget.model_timeout_seconds,120) if probe else config.budget.model_timeout_seconds,
+                           required_tools=tuple(tools),compatibility_probe=probe)
+
+    async def _invoke(self,run_id,task_id,spec,context,*,repair=False):
+        from .controller import execute_attempt, execute_planning_attempt, apply_control_requests
+        cancellation=asyncio.Event()
+        context=replace(context,cancel_event=cancellation)
+        async def watch():
+            while True:
+                if any(item.action=='cancel' and item.applied_at is None for item in self.store.list_control_requests(run_id)):
+                    cancellation.set()
+                await asyncio.sleep(.1)
+        monitor=asyncio.create_task(watch())
+        try:
+            helper=execute_attempt if run_state(self.store.read_run(run_id))=='running' else execute_planning_attempt
+            result=await helper(run_id,task_id,spec,context,store=self.store,runtime_root=self.root,
+                                runner=self.runner,repair=repair)
+        finally:
+            monitor.cancel()
+            try: await monitor
+            except asyncio.CancelledError: pass
+        for name,path in (('stdout',result.stdout_path),('stderr',result.stderr_path)):
+            if path is not None and path.is_file():
+                reference=write_artifact(self.root/'artifacts',f'{spec.attempt_id}-{name}',path.read_bytes())
+                self.store.record_artifact(run_id,reference)
+                self._append(run_id,{'type':'attempt_artifact','task_id':task_id,'attempt_id':spec.attempt_id,'stream':name,'artifact_ref':reference})
+        await apply_control_requests(run_id,store=self.store,cancel_owned=lambda: self._stopped(run_id))
+        return result
+
+    async def _stopped(self,run_id):
+        return not self.store.list_workers(run_id)
+
+    async def _selection(self,run_id,task,role,workspace):
+        run=self.store.read_run(run_id)
+        config=run.config
+        report=await self._report(config)
+        if role not in config.roles: raise RuntimeUnavailable('Missing approved role: '+role)
+        tier='strong' if task.risk=='high' else 'normal'
+        pool=getattr(config.roles[role],tier)
+        known={}
+        for event in run.events:
+            if (event.get('type')=='model_compatibility' and event.get('config_revision_hash')==config.revision_hash
+                    and event.get('launcher_hash')==report.launcher.sha256):
+                known[(event['model'],event['effort'])]=event
+        for candidate in pool:
+            key=(candidate.model,candidate.effort)
+            if key in known: continue
+            unverified=replace(candidate,status='unverified',evidence=None)
+            selection=ModelSelection(role,tier,unverified,'compatibility-probe',report.cli_version,
+                                     report.provider,report.auth_mode,config.revision_hash)
+            integration=self._integration(run_id)
+            disposable=self.workspace_manager.create_worker(run_id,TaskSpec('probe-'+uuid4().hex,'Compatibility probe'),
+                                                             _text(integration.root,'rev-parse','HEAD'))
+            probe=self._spec(selection,report,disposable,config,probe=True)
+            prompt=('Compatibility probe. Do not change files, run commands, or use tools. Return a minimal valid '+
+                    ('plan with one manual criterion and one task, matching the supplied JSON schema.' if role=='planning' else
+                     'review with candidate_fingerprint "compatibility", outcome "accepted", findings [].' if role=='review' else
+                     'worker result with status "reported", summary "compatibility confirmed", referenced_files [].'))
+            before=self.workspace_manager.fingerprint(disposable)
+            result=await self._invoke(run_id,'compatibility',probe,ContextBundle(prompt,config,self.env))
+            if self.workspace_manager.fingerprint(disposable)!=before:
+                self._append(run_id,{'type':'needs_attention','reason':'compatibility-probe-mutated-workspace'})
+                raise RuntimeUnavailable('Compatibility probe changed its disposable workspace')
+            available=result.outcome=='completed' and result.output is not None
+            event={'type':'model_compatibility','model':candidate.model,'effort':candidate.effort,
+                   'config_revision_hash':config.revision_hash,'launcher_hash':report.launcher.sha256,
+                   'attempt_id':probe.attempt_id,'status':'available' if available else 'unavailable','error':result.error}
+            self._append(run_id,event)
+            known[key]=event
+            if available: break
+            if result.error not in ('unsupported-model','model-rerouted'):
+                raise RuntimeUnavailable(result.error or 'Compatibility probe failed')
+        candidates=tuple(ModelCandidate(model,effort,event['status'],event['attempt_id']) for (model,effort),event in known.items())
+        decision=select_model(task,role,replace(report,candidates=candidates),config)
+        if decision.candidate is None: raise RuntimeUnavailable(decision.reason)
+        return decision,report
+
+    async def plan(self,run_id,request,config,baseline):
+        task=TaskSpec('planning','Produce an executable, reviewable plan for the user request.')
+        selection,report=await self._selection(run_id,task,'planning',baseline)
+        spec=self._spec(selection,report,baseline,config,tools=('shell',) if 'shell' in config.policy.allowed_tools else ())
+        from .context import _read
+        guidance=[]
+        for parent in reversed((config.repo,*config.repo.parents)):
+            path=parent/'AGENTS.md'
+            data=_read(path)
+            if data:
+                if len(data)>64000: raise RuntimeUnavailable('Planning instructions exceed bound')
+                guidance.append(f'{path}:\n{data.decode("utf-8-sig")}')
+        schema=(Path(__file__).with_name('schemas')/'plan.json').read_text(encoding='utf-8')
+        prompt=('Create a complete executable task graph for this explicit user request:\n'+request+
+                '\nRespect user constraints and project guidance. Do not edit product files. Each requirement needs criteria; '+
+                'each automatic criterion needs approved reproducible checks. Declare narrow write scopes, dependencies, risks, '+
+                'interface contracts, skills and tools. Do not invent successful evidence. High-risk tasks require configured strong pools.\n'+
+                '\n'.join(guidance)+'\nRequired plan output schema:\n'+schema)
+        if len(prompt)>60000: raise RuntimeUnavailable('Planning context exceeds bound')
+        result=await self._invoke(run_id,'planning',spec,ContextBundle(prompt,config,self.env))
+        if result.outcome!='completed' or result.output is None: raise RuntimeUnavailable(result.error or 'Planning failed')
+        return parse_plan(result.output,config)
+
+    def _skills(self,task,source):
+        selected={}
+        for name in task.skills:
+            candidates=[self.skill_paths[name]] if name in self.skill_paths else [source/'.agents'/'skills'/name/'SKILL.md',Path.home()/'.codex'/'skills'/name/'SKILL.md']
+            found=next((path for path in candidates if Path(path).is_file()),None)
+            if found is None: raise RuntimeUnavailable('Selected skill unavailable: '+name)
+            selected[name]=Path(found)
+        return selected
+
+    async def _context(self,run_id,task,role,workspace,plan,spec,extra=''):
+        run=self.store.read_run(run_id)
+        bundle=build_context(run_id,task.id,role,store=self.store,plan=plan,workspace=workspace,
+                             explicit_request=run.request_ref,skill_paths=self._skills(task,run.config.repo),
+                             env=self.env,attempt_id=spec.attempt_id)
+        prompt=bundle.prompt+'\n\n'+extra
+        if len(prompt)>32000: raise RuntimeUnavailable('Runtime handoff exceeds bound')
+        return replace(bundle,prompt=prompt)
+
+    async def _checks(self,run_id,workspace,plan,*,task=None,phase='task'):
+        artifact_root=self.root/'check-artifacts'
+        ensure_private_root(artifact_root)
+        checks=plan.checks if task is None else tuple(check for check in plan.checks if check.id in task.check_ids)
+        evidence=await run_checks(tuple(checks),workspace,run_id,approved_checks=plan.checks,artifact_root=artifact_root,
+                                  env=self.check_env,fingerprint_fn=self.workspace_manager.fingerprint,resource_root=self.root)
+        fingerprint=self.workspace_manager.fingerprint(workspace)
+        manual={event['criterion_id']:event['candidate_fingerprint'] for event in self.store.read_run(run_id).events
+                if event.get('type')=='manual_accepted' and event.get('actor')=='human'}
+        status=criteria_status(plan,evidence,manual,fingerprint)
+        self._append(run_id,{'type':'checks_recorded','phase':phase,'task_id':None if task is None else task.id,
+                             'candidate_fingerprint':fingerprint,'evidence':canonical_data(evidence),'status':status})
+        relevant=task.criterion_ids if task is not None else tuple(item.id for item in plan.criteria)
+        passed=all(status[identity] in ('verified','human-accepted') for identity in relevant)
+        return passed,evidence,status
+
+    async def _review(self,run_id,task,workspace,plan,*,final=False):
+        config=self.store.read_run(run_id).config
+        selection,report=await self._selection(run_id,task,'review',workspace)
+        spec=self._spec(selection,report,workspace,config,tools=('shell',) if 'shell' in config.policy.allowed_tools else ())
+        before=self.workspace_manager.fingerprint(workspace)
+        context=await self._context(run_id,task,'review',workspace,plan,spec,
+            f'Perform a fresh independent {"final integration" if final else "task"} review. Candidate fingerprint: {before}. '+
+            'Inspect the current candidate and checks; return the supplied review schema with this exact fingerprint. '+
+            'Do not edit files. Findings must name a criterion. Do not credit missing or stale evidence.')
+        result=await self._invoke(run_id,task.id,spec,context)
+        if result.outcome!='completed' or self.workspace_manager.fingerprint(workspace)!=before:
+            raise RuntimeUnavailable(result.error or 'Review mutated candidate')
+        review=parse_review(result.output,before,task.criterion_ids)
+        self._append(run_id,{'type':'review_recorded','phase':'final' if final else 'task','task_id':task.id,
+                             'candidate_fingerprint':before,'outcome':review.outcome,'findings':canonical_data(review.findings),'error':review.error,
+                             'attempt_id':spec.attempt_id})
+        return review
+
+    async def _leaf(self,run_id,task_id):
+        plan=self._plan(run_id)
+        task=next(item for item in plan.tasks if item.id==task_id)
+        config=self.store.read_run(run_id).config
+        integration=self._integration(run_id)
+        head=_text(integration.root,'rev-parse','HEAD')
+        worker=self.workspace_manager.create_worker(run_id,task,head)
+        feedback='Implement only the assigned task within approved write scopes. Preserve unrelated files. Return the worker schema.'
+        for repair_index in range(config.budget.max_repairs_per_task+1):
+            if run_state(self.store.read_run(run_id))!='running': return
+            role='implementation' if repair_index==0 else 'repair'
+            selection,report=await self._selection(run_id,task,role,worker)
+            spec=self._spec(selection,report,worker,config,tools=task.tools)
+            context=await self._context(run_id,task,role,worker,plan,spec,feedback)
+            from .context import context_manifest
+            context_manifest(self.store,run_id,task.id,validate=True,explicit_request=config and self.store.read_run(run_id).request_ref)
+            result=await self._invoke(run_id,task.id,spec,context,repair=repair_index>0)
+            if result.outcome!='completed' or result.output is None: return
+            if run_state(self.store.read_run(run_id))!='running': return
+            commit=self.workspace_manager.checkpoint(worker,'task '+task_id)
+            from .graph import changed_paths_within_scopes
+            changed=tuple(name.decode('utf-8') for name in _git(worker.repository,'diff','--no-renames','--name-only','-z',head,commit,'--').split(b'\0') if name)
+            if not changed_paths_within_scopes(changed,task.write_scopes,repo=worker.root):
+                raise RuntimeUnavailable('Worker changed files outside approved scopes: '+repr(changed))
+            passed,evidence,status=await self._checks(run_id,worker,plan,task=task)
+            if not passed:
+                if any(status[identity] in ('manual-required','unavailable','missing') for identity in task.criterion_ids):
+                    self._append(run_id,{'type':'needs_attention','reason':'criteria-not-verified','task_id':task_id,'status':status})
+                    return
+                feedback='Repair the failed approved checks without changing their contracts:\n'+json.dumps(status,sort_keys=True)
+                continue
+            review=await self._review(run_id,task,worker,plan)
+            if not review.accepted:
+                feedback='Repair these candidate-bound independent review findings:\n'+json.dumps(canonical_data(review.findings),sort_keys=True)
+                continue
+            async def combined(candidate):
+                accepted={event['task_id'] for event in self.store.read_run(run_id).events if event.get('type')=='task_integrated'}|{task_id}
+                applicable=[item for item in plan.tasks if item.id in accepted]
+                aggregate=replace(task,criterion_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.criterion_ids)),
+                                  check_ids=tuple(dict.fromkeys(identity for item in applicable for identity in item.check_ids)))
+                passed,_,_=await self._checks(run_id,candidate,plan,task=aggregate,phase='combined')
+                return passed
+            result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,
+                                          combined_check=combined,plan=plan,expected_parent=head)
+            if result.status!='integrated': self._append(run_id,{'type':'needs_attention','reason':result.reason,'task_id':task_id})
+            return
+        self._append(run_id,{'type':'needs_attention','reason':'repair-budget-exhausted','task_id':task_id})
+
+    async def dispatch(self,run_id,task_id):
+        try:
+            await self._leaf(run_id,task_id)
+            while run_state(self.store.read_run(run_id))=='running':
+                run=self.store.read_run(run_id)
+                plan=self._plan(run_id)
+                accepted={event['task_id'] for event in run.events if event.get('type')=='task_integrated'}
+                if {task.id for task in plan.tasks}<=accepted:
+                    await self.finalize(run_id)
+                    return
+                for identity in sorted(_invalidated(run)-accepted):
+                    state=self.workspace_manager._run(run_id)/('worker-'+identity+'.json')
+                    if not state.exists():
+                        self._append(run_id,{'type':'dependent_rebased','task_id':identity,
+                                             'integration_commit':_text(self._integration(run_id).root,'rev-parse','HEAD')})
+                run=self.store.read_run(run_id)
+                ready=dispatchable(run,run.config,plan=plan,root=self.root,parallel_verified=False)
+                if not ready: return
+                self._append(run_id,{'type':'task_reserved','task_id':ready[0]})
+                await self._leaf(run_id,ready[0])
+        except (RuntimeUnavailable,Unavailable,ValueError,RuntimeError) as error:
+            if run_state(self.store.read_run(run_id)) not in ('cancelled','paused','needs_attention'):
+                self._append(run_id,{'type':'needs_attention','reason':type(error).__name__,'detail':str(error)[:1000]})
+            raise
+
+    async def finalize(self,run_id):
+        plan=self._plan(run_id)
+        config=self.store.read_run(run_id).config
+        task=TaskSpec('final-review','Review the combined result against every original requirement.',
+                      write_scopes=tuple(dict.fromkeys(scope for item in plan.tasks for scope in item.write_scopes)),
+                      criterion_ids=tuple(item.id for item in plan.criteria),
+                      check_ids=tuple(check.id for check in plan.checks),
+                      skills=tuple(dict.fromkeys(skill for item in plan.tasks for skill in item.skills)),
+                      interface_contracts=tuple(dict.fromkeys(contract for item in plan.tasks for contract in item.interface_contracts)),
+                      risk='high' if any(item.risk=='high' for item in plan.tasks) else 'low')
+        review_plan=replace(plan,tasks=(task,))
+        for _ in range(config.budget.max_repairs_per_task+1):
+            if run_state(self.store.read_run(run_id))!='running': return
+            integration=self._integration(run_id)
+            passed,_,status=await self._checks(run_id,integration,plan,phase='final')
+            if not passed and any(value in ('manual-required','missing','unavailable') for value in status.values()):
+                self._append(run_id,{'type':'needs_attention','reason':'final-checks-not-verified','status':status})
+                return
+            feedback='Repair the combined candidate against original approved checks:\n'+json.dumps(status,sort_keys=True)
+            if passed:
+                review=await self._review(run_id,task,integration,review_plan,final=True)
+                if review.accepted:
+                    self._append(run_id,{'type':'completed','candidate_fingerprint':self.workspace_manager.fingerprint(integration),
+                                         'integration_commit':_text(integration.root,'rev-parse','HEAD')})
+                    return
+                feedback='Repair final independent findings within the union of original approved write scopes:\n'+json.dumps(canonical_data(review.findings),sort_keys=True)
+            repairs=sum(event.get('type')=='final_repair_reserved' for event in self.store.read_run(run_id).events)
+            if repairs>=config.budget.max_repairs_per_task: break
+            repair_task=replace(task,id='integration-repair-'+str(repairs+1),description='Repair final integration findings within original approved scopes.')
+            repair_plan=replace(plan,tasks=(repair_task,))
+            parent=_text(integration.root,'rev-parse','HEAD')
+            worker=self.workspace_manager.create_worker(run_id,repair_task,parent)
+            selection,report=await self._selection(run_id,repair_task,'repair',worker)
+            spec=self._spec(selection,report,worker,config,tools=('shell',) if 'shell' in config.policy.allowed_tools else ())
+            self._append(run_id,{'type':'final_repair_reserved','attempt_id':spec.attempt_id,'task_id':repair_task.id,
+                                 'write_scopes':canonical_data(repair_task.write_scopes)})
+            context=await self._context(run_id,repair_task,'repair',worker,repair_plan,spec,feedback)
+            result=await self._invoke(run_id,'final-integration',spec,context,repair=True)
+            if result.outcome!='completed' or result.output is None: return
+            commit=self.workspace_manager.checkpoint(worker,'final integration repair')
+            passed,_,_=await self._checks(run_id,worker,plan,phase='final-repair')
+            if not passed: continue
+            review=await self._review(run_id,repair_task,worker,repair_plan)
+            if not review.accepted: continue
+            async def combined(candidate):
+                verified,_,_=await self._checks(run_id,candidate,plan,phase='combined-repair')
+                return verified
+            result=await integrate_result(run_id,repair_task.id,commit,store=self.store,workspace_manager=self.workspace_manager,
+                                          combined_check=combined,plan=repair_plan,expected_parent=parent)
+            if result.status!='integrated':
+                self._append(run_id,{'type':'needs_attention','reason':result.reason})
+                return
+        self._append(run_id,{'type':'needs_attention','reason':'final-repair-budget-exhausted'})
+
+
+def create_runtime(store,runtime_root,*,workspace_manager=None,runner=run_stage,reporter=probe_environment,env=None,skill_paths=None):
+    return Runtime(store,runtime_root,workspace_manager=workspace_manager,runner=runner,reporter=reporter,env=env,skill_paths=skill_paths)

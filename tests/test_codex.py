@@ -236,6 +236,19 @@ class StageTests(IsolatedRepositoryTest):
                 self.assertEqual(self.stage(artifact_dir=target).error, "discovery-unavailable")
                 self.assertFalse(any("exec" in a for a, _ in self.commands))
 
+    def test_live_protocol_timestamped_notification_is_informational(self):
+        self.write(self.repo / 'requirements-wire.json',
+            '{"method":"remoteControl/status/changed","params":{},"emittedAtMs":123}\n'
+            '{"id":3,"result":{"requirements":null}}')
+        self.assertIsNone(self.stage().error)
+
+    def test_resolved_official_chatgpt_default_is_not_a_custom_route(self):
+        self.assertIsNone(self.stage('standard-chatgpt-base').error)
+        custom = self.artifacts / 'custom'
+        custom.mkdir()
+        self.assertEqual(self.stage('custom-chatgpt-base', artifact_dir=custom).error,
+                         'unapproved-auth-route')
+
     def test_review_required_shell_needs_positive_effective_feature(self):
         cfg = replace(self.config, policy=replace(self.config.policy, allowed_tools=("shell",)))
         self.context = replace(self.context, config=cfg)

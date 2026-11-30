@@ -104,11 +104,14 @@ def discover_launcher(env) -> Launcher:
     raise Unavailable("discovery-unavailable")
 
 
-def check_route(settings):
+def check_route(settings, *, resolved=False):
     if not isinstance(settings, dict):
         raise Unavailable("discovery-unavailable")
     providers = settings.get("model_providers") or {}
-    if (any(settings.get(k) is not None for k in _ROUTE_FIELDS)
+    fields = _ROUTE_FIELDS - ({'chatgpt_base_url'} if resolved else set())
+    if (any(settings.get(k) is not None for k in fields)
+            or (resolved and settings.get('chatgpt_base_url') not in
+                (None, 'https://chatgpt.com/backend-api/'))
             or settings.get("model_provider") not in (None, "openai")
             or not isinstance(providers, dict) or "openai" in providers):
         raise Unavailable("unapproved-auth-route")
@@ -261,7 +264,10 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
                                           parse_constant=invalid_constant)
                     if not isinstance(response, dict):
                         break
-                    if (set(response) <= {"method", "params"} and isinstance(response.get("method"), str)
+                    if (set(response) <= {"method", "params", "emittedAtMs"} and
+                            ('emittedAtMs' not in response or
+                             (type(response['emittedAtMs']) is int and response['emittedAtMs'] >= 0)) and
+                            isinstance(response.get("method"), str)
                             and response["method"] and (response.get("params") is None
                                                         or isinstance(response["params"], (dict, list)))):
                         continue
@@ -281,7 +287,7 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
             if requirements is not None and not isinstance(requirements, dict):
                 raise ValueError("invalid managed requirements")
             if catalog:
-                check_route(config)
+                check_route(config, resolved=True)
                 cursor = None
                 for i in range(8):
                     page = request(4 + i, "model/list", {"limit": 100, "cursor": cursor, "includeHidden": True,
@@ -305,7 +311,7 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
         if result.error in {"cancelled", "ownership-unconfirmed", "process-identity-unavailable", "process-status-unavailable"}:
             raise Unavailable(result.error, process_result=result)
         raise Unavailable("discovery-unavailable")
-    check_route(config)
+    check_route(config, resolved=True)
     return config, requirements, tuple(sorted(pairs))
 
 
