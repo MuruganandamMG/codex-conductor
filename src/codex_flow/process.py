@@ -7,7 +7,7 @@ import io
 import math
 import os
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
 from .contracts import AttemptResult
@@ -37,11 +37,13 @@ def check_environment(env, allowed_environment):
     allowed = {key.upper() for key in allowed_environment} | _CHECK_BASE
     def has_url_credentials(value):
         # Inspect all allowlisted values: connection URLs can use arbitrary names
-        # and driver-qualified schemes, and userinfo may contain encoded secrets.
+        # and driver-qualified schemes; secrets can be in userinfo or query keys.
         if "://" not in value:
             return False
         try:
-            return "@" in urlsplit(value).netloc
+            url = urlsplit(value)
+            return ("@" in url.netloc or any(is_credential_name(key)
+                    for key, _ in parse_qsl(url.query, keep_blank_values=True)))
         except ValueError:
             return True
 
