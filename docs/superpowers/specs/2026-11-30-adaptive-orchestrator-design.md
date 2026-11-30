@@ -1,6 +1,6 @@
 # Adaptive Codex Orchestrator Design
 
-Status: proposed for user approval. Date: November 30, 2026 (Asia/Calcutta).
+Status: implementation authorized and in progress; release unverified. Date: November 30, 2026 (Asia/Calcutta).
 
 ## 1. Intent and approval boundary
 

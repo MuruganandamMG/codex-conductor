@@ -10,7 +10,7 @@
 
 **Spec:** [Adaptive design](../specs/2026-11-30-adaptive-orchestrator-design.md).
 
-**Status:** Proposed. Earlier sequential-only documents remain unchanged and are not the implementation target if this adaptive plan is approved.
+**Status:** Implementation in progress following user authorization to start with agents. Task 1 is implemented, independently reviewed and verified; later tasks and production release remain incomplete. Earlier sequential-only documents remain unchanged.
 
 **Plan revision:** This verification pass clarified active-run control requests, configuration revision commands, explicit process environment/cancellation inputs, Windows scope normalization and early live feasibility testing. These are proposed contracts; no runtime pass is implied.
 
@@ -102,12 +102,12 @@ Records: `RunConfig`, `ExecutionPolicy`, `ApprovalInputs`, `RoleConfig`, `Budget
 
 **Produces:** `load_config(repo: Path, overrides: dict[str, object]) -> RunConfig`; `parse_plan(payload: dict[str, object], config: RunConfig) -> Plan`; `plan_hash(plan: Plan, inputs: ApprovalInputs) -> str`; `select_model(task: TaskSpec, role: str, report: CapabilityReport, config: RunConfig) -> ModelSelection`.
 
-- [ ] Write tests for config precedence (CLI > selected project > global > defaults), exact numeric defaults, invalid/nonpositive limits, independent role settings and project policy that cannot widen authority. Assert changed command/scope/baseline/routing inputs change approval hash and display-only formatting does not.
-- [ ] Fix config discovery to `~/.codex-flow/config.toml` and repository `.codex-flow.toml`; explicitly supplied revision files are inputs to a new immutable revision, not silent overrides of an active approved run. Record resolved config origins without secret values.
-- [ ] Add routing cases: unavailable effort cannot dispatch; risk selects the configured pool; only an approved compatible fallback is eligible; quota never escalates; no exact model is invented from an abstract tier. Assert group nodes do not count as executable leaves and graph cap rejects 201 default leaves.
-- [ ] Run `python -m unittest discover -s tests -p test_config.py -v` and corresponding contracts/routing files; confirm new behaviors fail for the expected missing implementation.
-- [ ] Implement validated dataclasses/config parsing, canonical hashing and deterministic routing. Pin the effective provider/auth requirement; preserve default settings as unverified candidates until Task 2 evidence exists.
-- [ ] Re-run those three test files and inspect help/defaults. Initialize this tool's own Git repository only after approval; commit only the reviewed task files and planning artifacts belonging to it.
+- [x] Write tests for config precedence (CLI > selected project > global > defaults), exact numeric defaults, invalid/nonpositive limits, independent role settings and project policy that cannot widen authority. Assert changed command/scope/baseline/routing inputs change approval hash and display-only formatting does not.
+- [x] Fix config discovery to `~/.codex-flow/config.toml` and repository `.codex-flow.toml`; explicitly supplied revision files are inputs to a new immutable revision, not silent overrides of an active approved run. Record resolved config origins without secret values.
+- [x] Add routing cases: unavailable effort cannot dispatch; risk selects the configured pool; only an approved compatible fallback is eligible; quota never escalates; no exact model is invented from an abstract tier. Assert group nodes do not count as executable leaves and graph cap rejects 201 default leaves.
+- [x] Run `python -m unittest discover -s tests -p test_config.py -v` and corresponding contracts/routing files; confirm new behaviors fail for the expected missing implementation.
+- [x] Implement validated dataclasses/config parsing, canonical hashing and deterministic routing. Pin the effective provider/auth requirement; preserve default settings as unverified candidates until Task 2 evidence exists.
+- [x] Re-run those three test files and inspect help/defaults. Initialize this tool's own Git repository only after approval; commit only the reviewed task files and planning artifacts belonging to it.
 
 ### Task 2: Capability discovery and owned Codex processes
 
