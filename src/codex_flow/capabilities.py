@@ -172,6 +172,8 @@ def server_names(settings):
 
 def worker_controls(servers, *, shell=False):
     flags = []
+    if shell:
+        flags.extend(("--enable", "shell_tool"))
     disabled = ["hooks", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "computer_use"]
     if not shell:
         disabled.append("shell_tool")

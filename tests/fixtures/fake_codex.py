@@ -28,6 +28,8 @@ def codex(args):
         for index, arg in enumerate(args):
             if arg == "--disable":
                 cfg["features"][args[index + 1]] = False
+            elif arg == "--enable":
+                cfg["features"][args[index + 1]] = True
             elif arg == "-c":
                 for k, v in tomllib.loads(args[index + 1]).items():
                     if isinstance(v, dict):

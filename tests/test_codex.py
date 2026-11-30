@@ -257,9 +257,11 @@ class StageTests(IsolatedRepositoryTest):
                 self.commands.clear()
                 target = self.artifacts / case
                 target.mkdir()
-                expected = None if case == "shell-enabled" else "required-capability-unavailable"
+                expected = "required-capability-unavailable" if case == "shell-disabled" else None
                 self.assertEqual(self.stage(case, required_tools=("shell",), artifact_dir=target).error, expected)
                 self.assertEqual(any("exec" in a for a, _ in self.commands), expected is None)
+                if expected is None:
+                    self.assertTrue(any("--enable" in argv and "shell_tool" in argv for argv, _ in self.commands))
 
     def test_review_private_metadata_disables_saved_remote_control(self):
         self.assertIsNone(self.stage().error)
