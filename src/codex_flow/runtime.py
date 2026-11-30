@@ -290,7 +290,7 @@ class Runtime:
             if not await self._control_gate(run_id): return
             result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,
                                           combined_check=combined,plan=plan)
-            if result.status!='integrated': self._append(run_id,{'type':'needs_attention','reason':result.reason,'task_id':task_id})
+            if result.status!='integrated' and run_state(self.store.read_run(run_id))=='running': self._append(run_id,{'type':'needs_attention','reason':result.reason,'task_id':task_id})
             return
         self._append(run_id,{'type':'needs_attention','reason':'repair-budget-exhausted','task_id':task_id})
 
@@ -412,7 +412,7 @@ class Runtime:
             return verified and await self._control_gate(run_id)
         if not await self._control_gate(run_id): return SimpleNamespace(status='interrupted')
         result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,combined_check=combined,plan=plan)
-        if result.status!='integrated': self._append(run_id,{'type':'needs_attention','reason':result.reason})
+        if result.status!='integrated' and run_state(self.store.read_run(run_id))=='running': self._append(run_id,{'type':'needs_attention','reason':result.reason})
         return result
 
     async def reconcile_pending(self,run_id):
@@ -496,7 +496,7 @@ class Runtime:
             result=await integrate_result(run_id,repair_task.id,commit,store=self.store,workspace_manager=self.workspace_manager,
                                           combined_check=combined,plan=repair_plan,expected_parent=parent)
             if result.status!='integrated':
-                self._append(run_id,{'type':'needs_attention','reason':result.reason})
+                if run_state(self.store.read_run(run_id))=='running': self._append(run_id,{'type':'needs_attention','reason':result.reason})
                 return
         self._append(run_id,{'type':'needs_attention','reason':'final-repair-budget-exhausted'})
 
