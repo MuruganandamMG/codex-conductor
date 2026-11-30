@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-flow"
+version = "0.1.0"
+description = "Local Codex orchestration"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+codex-flow = "codex_flow.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
