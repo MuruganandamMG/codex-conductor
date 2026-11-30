@@ -222,3 +222,38 @@ class ExternalLayoutTest(unittest.TestCase):
             with self.assertRaises(WorkspaceError):
                 WorkspaceManager(state,checkout_root=parent/'other').fingerprint(worker)
             self.assertEqual(git(repo,'status','--porcelain=v1'),b'')
+
+class IntegrationControlBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_paused_state_from_interrupted_combined_check_is_preserved(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock,patch
+        from codex_flow.runtime import Runtime
+        from codex_flow.contracts import ContextBundle
+        from test_store import config
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()/'private'
+            store=Store(root/'store.db')
+            run=store.create_run(config(root),'fixture')
+            task=TaskSpec('edit','Fixture',write_scopes=(Path('file.txt'),),criterion_ids=('c',))
+            plan=Plan(1,(Requirement('r','fixture'),),(),(task,),(Criterion('c','r','fixture',True),),())
+            worker=SimpleNamespace(root=root,repository=root)
+            runtime=Runtime(store,root,workspace_manager=SimpleNamespace(create_worker=lambda *args:worker,checkpoint=lambda *args:'a'*40))
+            runtime._plan=lambda rid:plan
+            runtime._integration=lambda rid:worker
+            runtime._selection=AsyncMock(return_value=(None,None))
+            runtime._spec=lambda *args,**kwargs:SimpleNamespace(attempt_id='fixture')
+            runtime._context=AsyncMock(return_value=ContextBundle('fixture',run.config,{}))
+            runtime._invoke=AsyncMock(return_value=AttemptResult('fixture',0,'completed',output={'status':'reported'}))
+            runtime._checks=AsyncMock(return_value=(True,[],{'c':'verified'}))
+            runtime._review=AsyncMock(return_value=SimpleNamespace(accepted=True))
+            runtime._control_gate=AsyncMock(return_value=True)
+            store.transition(run.run_id,0,{'type':'running'})
+            async def interrupted(*args,**kwargs):
+                current=store.read_run(run.run_id)
+                store.transition(run.run_id,current.version,{'type':'paused','reason':'combined-check-control'})
+                return SimpleNamespace(status='needs_attention',reason='combined-check-error')
+            with patch('codex_flow.runtime._text',return_value='a'*40),patch('codex_flow.runtime._git',return_value=b''),\
+                 patch('codex_flow.context.context_manifest',return_value={}),patch('codex_flow.runtime.integrate_result',side_effect=interrupted):
+                await runtime._leaf(run.run_id,'edit')
+            self.assertEqual(run_state(store.read_run(run.run_id)),'paused')
+            self.assertFalse(any(event.get('type')=='needs_attention' for event in store.read_run(run.run_id).events))
