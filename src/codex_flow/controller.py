@@ -149,6 +149,9 @@ async def apply_control_requests(run_id: str, *, store: Store | None = None,
                 run = storage.transition(run_id, run.version, {"type": "paused", "request_id": request.request_id})
             storage.apply_control_request(request.request_id)
         else:
+            if run_state(run) in TERMINAL:
+                storage.apply_control_request(request.request_id)
+                continue
             if run_state(run) not in TERMINAL | {"cancelling"}:
                 run = storage.transition(run_id, run.version, {"type": "cancel_requested", "request_id": request.request_id})
             if cancel_owned is not None and await cancel_owned():
@@ -160,16 +163,14 @@ async def apply_control_requests(run_id: str, *, store: Store | None = None,
 def reconcile_run(run_id: str, *, store: Store | None = None, runtime_root: Path | None = None,
                   process_stopped=None, quarantine=None) -> Any:
     storage = _store(store, runtime_root)
-    before = storage.read_run(run_id)
     result = _reconcile_run(run_id, store=storage, process_stopped=process_stopped, quarantine=quarantine)
     if process_stopped is not None:
-        for event in before.events:
-            if event.get("type") == "worker_spawned" and isinstance(event.get("slot"), int):
-                try:
-                    reconcile_model_slot(event["slot"], root=runtime_root or storage.path.parent,
-                                         confirmed_stopped=process_stopped)
-                except PermissionError:
-                    pass
+        for slot in (0, 1):
+            try:
+                reconcile_model_slot(slot, root=runtime_root or storage.path.parent,
+                                     confirmed_stopped=process_stopped)
+            except PermissionError:
+                pass
     return result
 
 
@@ -234,7 +235,9 @@ async def execute_attempt(run_id: str, task_id: str, spec: AttemptSpec, context:
     if result.error in ("quota-exhausted", "rate-limited"):
         close_subscription_gate(result.error, root=runtime_root)
     elif result.outcome != "completed" and not (spec.compatibility_probe and
-                                                 result.error in ("unsupported-model", "model-rerouted")):
+                                                 result.error in ("unsupported-model", "model-rerouted")) and not (
+        result.outcome == "cancelled" and any(request.action == "cancel" and request.applied_at is None
+                                              for request in store.list_control_requests(run_id))):
         store.transition(run_id, run.version, {"type": "needs_attention", "reason": result.error or "attempt-failed"})
     if not _preapproval:
         await apply_control_requests(run_id, store=store,
