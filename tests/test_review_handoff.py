@@ -1,5 +1,6 @@
 """Native check outcomes must reach independent review without trusting stale logs."""
 import json
+from dataclasses import replace
 import os
 from pathlib import Path
 import sys
@@ -82,6 +83,18 @@ class ReviewHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload['logs']['stdout']['truncated'])
         self.assertLessEqual(len(payload['logs']['stdout']['excerpt']), 2100)
         self.assertEqual(payload['candidate_fingerprint'], self.manager.fingerprint(self.workspace))
+
+    async def test_repeated_long_secret_cannot_leak_after_excerpt_redaction(self):
+        self.runtime.check_env['EXAMPLE_SECRET'] = 'S' * 3000
+        self.check = replace(self.check, argv=(sys.executable, '-B', '-c',
+            "print('S'*3000); print('S'*3000)"))
+        self.plan = replace(self.plan, checks=(self.check,))
+        await self.run_check()
+        self.assertTrue((await self.review()).accepted)
+        payload = json.loads(self.prompts[-1].split('Controller check evidence (JSON):\n')[1])
+        excerpt = payload[0]['logs']['stdout']['excerpt']
+        self.assertNotIn('S' * 40, excerpt)
+        self.assertIn('[REDACTED]', excerpt)
 
     async def test_missing_stale_changed_logs_and_environment_do_not_credit_a_pass(self):
         async def refused():

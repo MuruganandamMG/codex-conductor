@@ -268,12 +268,28 @@ class Runtime:
         results=[]
         secrets=sorted({value for key,value in self.check_env.items() if value and is_credential_name(key)},key=len,reverse=True)
         def scrub(text):
-            for secret in secrets: text=text.replace(secret,'[REDACTED]')
-            return redact(text)
+            visible=text[:excerpt_bytes]
+            covered=bytearray(len(visible))
+            for secret in secrets:
+                start=text.find(secret)
+                while 0<=start<len(visible):
+                    end=min(len(visible),start+len(secret))
+                    covered[start:end]=b'\1'*(end-start)
+                    start=text.find(secret,start+1)
+            pieces=[]
+            hidden=False
+            for position,char in enumerate(visible):
+                if covered[position]:
+                    if not hidden: pieces.append('[REDACTED]')
+                    hidden=True
+                else:
+                    pieces.append(char)
+                    hidden=False
+            return redact(''.join(pieces))
         # Full digests are checked; only small excerpts enter model context.
         excerpt_bytes=min(2000,8000//max(1,len(checks)))
-        # Scrub complete secret values before truncation, including values that
-        # straddle the excerpt boundary.
+        # Look ahead for complete secrets, but never expose text pulled across
+        # the original excerpt boundary when an earlier replacement shrinks it.
         overlap=max((len(secret.encode('utf-8')) for secret in secrets),default=0)
         artifact_root=_safe_path(self.root/'check-artifacts')
         for check in checks:
@@ -294,7 +310,7 @@ class Runtime:
                     if not path.is_relative_to(artifact_root): raise ValueError('Outside check artifacts')
                     with path.open('rb') as handle:
                         before=os.fstat(handle.fileno())
-                        excerpt=handle.read(excerpt_bytes+overlap)
+                        excerpt=handle.read(excerpt_bytes*4+overlap)
                         handle.seek(0)
                         digest=hashlib.file_digest(handle,'sha256').hexdigest()
                         after=os.fstat(handle.fileno())
