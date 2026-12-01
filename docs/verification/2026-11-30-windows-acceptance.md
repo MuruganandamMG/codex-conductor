@@ -81,3 +81,12 @@ The main workflow, installed skill invocation and live repair/review acceptance 
 The installed CLI now supports `codex-flow run "REQUEST" --repo "D:\My Project"`, or `codex-flow run "REQUEST"` from the project folder. It plans, displays the exact plan/hash, obtains interactive confirmation, continues execution and exports report/patch paths in one invocation. Noninteractive input does not approve; refusal, EOF and a changed plan leave approval pending. Worker markers block the entry point.
 
 Seven new focused tests and the combined 19-test CLI suite passed using real temporary repositories and Store approval events; they verify source preservation, report/patch export, stale approval rejection, request size, worker guards, cwd/project config and refusal paths. The installed upgrade was verified from a fresh PowerShell in another directory with `codex-flow run --help`. This wrapper verification made no additional live model calls; the prior live core acceptance remains recorded above.
+
+
+## New-folder and planner capability correction
+
+A reported first-use failure exposed two missing contracts: `run` expected preexisting Git metadata, and the planner was not given the allowed logical tool names or the distinction between its read-only role and future writable worker workspaces. Its generated plan requested unsupported raw tool names and treated the Windows Store Python alias as a provisioning problem.
+
+`run` now initializes Git for an existing selected folder that is not yet in a repository, preserving existing files. Invalid folders and inaccessible Git metadata remain errors. Planning now receives exact logical capabilities, the ordinary controller Python executable, future workspace permissions, and instructions to avoid invented framework provisioning/manual criteria. The selected ordinary Python directory is prepended only to copied run/check environments; caller and global PATH remain unchanged. Plan validation still rejects unsupported tools.
+
+The installed CLI was tested against the actual reported hello.py request and produced a valid one-task plan using only `shell`, explicit ordinary Python checks and no unrequested manual criteria. It reached `awaiting_approval` with a current approval hash; the diagnostic test did not approve or execute product changes. Four new planner/PATH tests, 14 CLI tests, seven single-command tests, three review-handoff tests and the full 11-test runtime/control group passed. No previous failed plan was rewritten as successful.
