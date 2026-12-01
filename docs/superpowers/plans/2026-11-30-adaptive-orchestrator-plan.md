@@ -10,7 +10,7 @@
 
 **Spec:** [Adaptive design](../specs/2026-11-30-adaptive-orchestrator-design.md).
 
-**Status (2026-12-01):** The installed main live workflow is completed: scoped parallel coding, authenticated check evidence, fresh task/final reviews and serial integration passed; actual installed skill read and sandbox CLI launch passed. The live repair fixture has passing repaired code and needs one final independent review. All 24 approved shared reservations are consumed; no 25th call is authorized. The last aggregate ran 209 tests with one native-symlink privilege skip, followed by passing focused tests for the changed runtime/installer/handoff paths. See the [acceptance evidence](../../verification/2026-11-30-windows-acceptance.md) for exact results and limitations. Original task checklists remain acceptance requirements, not claims that source implementation alone proves release readiness.
+**Status (2026-12-01):** Implementation and observed Windows acceptance are complete. The installed main live workflow passed scoped parallel coding, authenticated check handoff, task/final reviews and integration. Actual installed skill read and sandbox CLI launch passed. The separate live repair candidate passed both native checks and fresh independent final review with no findings. The full current suite passed 216 tests with one known Windows privilege skip. After the user instructed completion following the additional-call request, the same shared validation cap was revised to 25 and finished at 25/25 without counter resets. See the [acceptance evidence](../../verification/2026-11-30-windows-acceptance.md) for exact tests, exercised cases and operating limits; source implementation alone is not a universal compatibility guarantee.
 
 **Plan revision:** This verification pass clarified active-run control requests, configuration revision commands, explicit process environment/cancellation inputs, Windows scope normalization and early live feasibility testing. These are proposed contracts; no runtime pass is implied.
 
@@ -21,7 +21,7 @@
 - Use existing CLI-managed ChatGPT authentication; no API-key/provider fallback or separate API billing.
 - Default maximum two simultaneous model processes; start with one until the two-worker compatibility gate passes.
 - Default limits: three repair calls per task; eight repair calls per run (including integration and reviewer fixes); eighty total model calls per run; thirty minutes per model invocation; ten minutes per check; 200 executable tasks.
-- Live acceptance budget proposal: at most twenty-four Codex calls total, at most two concurrent, shared across all demonstrations and probes.
+- Original live acceptance budget: at most twenty-four Codex calls total, at most two concurrent, shared across all demonstrations and probes. The final user-authorized review extended that same run to twenty-five total; all consumed counters were preserved.
 - Preserve source bytes, staged index, staged/unstaged boundaries, untracked files and source branch.
 - Full mode requires the matching approval hash before product edits. A material plan/policy revision requires renewed approval.
 - No approval/sandbox/hook-trust bypass flags or global policy replacements.

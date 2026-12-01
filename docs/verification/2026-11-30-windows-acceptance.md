@@ -1,6 +1,6 @@
 # Windows acceptance evidence
 
-Updated 2026-12-01 (Asia/Kolkata). The installed core workflow and skill invocation now pass their live checks. The repair demonstration has passing repaired code and needs one final independent review. The approved shared acceptance cap is exhausted at **24/24**; no twenty-fifth call has been made or authorized.
+Updated 2026-12-01 (Asia/Kolkata). The installed core workflow and skill invocation now pass their live checks. The repair demonstration also passed its fresh independent final review with no findings. Following the user instruction to finish the fixes after the one-additional-call request, the same shared validation cap was revised from 24 to 25 without resetting counters. The final review used reservation **25/25**.
 
 ## Observed environment and installation
 
@@ -27,13 +27,13 @@ The installer supports `--runtime-python`, pins its path/hash, retains it on upg
 | R4 parallel coding/integration | Actual coding attempts overlapped 24.671 seconds; scoped changes; both independent task reviews accepted; serial integration and original combined/final checks passed | Passed two-worker demonstration |
 | R5 source preservation | Dirty/index/untracked/branch fixtures; real source stayed clean and fixed tests matched baseline bytes | Passed exercised cases |
 | R6 recovery | Native hard-kill/job/PID/time/quarantine fixtures; retained partial candidates inspected and continued without coding reruns or counter resets | Passed exercised boundaries |
-| R7 bounded repair/review | Actual failing native check, model repair, real medium reviewer finding, second model repair, renewed native checks; deterministic counter/final-repair fixtures | Final fresh repair review pending |
+| R7 bounded repair/review | Actual failing native check, model repair, real medium reviewer finding, second model repair, renewed native checks; deterministic counter/final-repair fixtures | Passed live check/review repair demonstration |
 | R8 honest acceptance | Missing/stale/manual/mutated evidence rejection; new authenticated review handoff rejects invalid evidence before inference; original rejected review preserved | Passed exercised cases |
 | R9 owned cancellation | Actual Codex cancellation after turn start; native descendants/hard-kill fixtures; running native check interrupted before delayed write | Passed observed cases |
 | R10 memory | Provenance, reload, instruction chains and invalidation fixtures | Passed deterministic fixtures |
 | R11 tools | Actual shell and role write denials, positive code write, protected-state read/write denial with identical binary ACL; unavailable capabilities block their tasks | Passed selected capabilities |
 | R12 reporting | Completed candidate-bound native checks/reviews, final tree/commit, real patch, usage/findings/coverage and retained original failures | Passed main workflow |
-| R13 scale | Raised-cap 1,000-node DAG with mid-run reopen and zero model calls; measured 46.578 seconds in last aggregate | Passed measured fixture |
+| R13 scale | Raised-cap 1,000-node DAG with mid-run reopen and zero model calls; measured 123.047 seconds during the final concurrent suite (earlier serial aggregate: 46.578 seconds) | Passed measured fixture |
 | R14 installation | Isolated install, collision preservation, schema lease refusal, owned backups, external interpreter pinning, fresh shell and actual sandbox launch | Passed exercised install/upgrade cases |
 
 ## Actual completed main workflow
@@ -51,7 +51,7 @@ Actual fresh reviews 19, 20 and 21 all accepted with no findings. Production nat
 
 The recovery used explicit controller inspection of retained blocked candidates and the production review/check/integration APIs. It does not claim those earlier blocked worker responses were successful or that every arbitrary interrupted operation can resume unattended.
 
-## Live repair demonstration and remaining approval
+## Completed live repair demonstration
 
 All demonstrations share master run `7f8b5533-1541-444c-8754-90f0d5471730`; failed preflights and the earlier quota response remain charged. The provider limit later cleared; recovery 17 read the installed skill. A launcher denial found in that probe was corrected and actual sandbox launches subsequently passed. No quota reset time was assumed and no API fallback was used.
 
@@ -61,16 +61,16 @@ The repair fixture used the three remaining authorized reservations:
 2. Fresh actual review 23 found `right.py:2` always returned 0, a material correctness defect against the original triple requirement.
 3. Actual repair 24 addressed that finding; both unchanged native tests then passed exit0.
 
-The repaired candidate fingerprint is `93969b28873ef6eed2c645f21c3d3b0704af261501bffaaddb9ab93198be6e4d`. It is preserved with the original finding, actual tool streams, unchanged tests and current passing evidence. Fresh independent final review remains pending. A preflighted one-shot successor can perform exactly that review after explicit approval to raise the same run's cap from 24 to 25, preserving all consumed counters; no new allowance or automatic retry is created.
+The repaired candidate fingerprint is `93969b28873ef6eed2c645f21c3d3b0704af261501bffaaddb9ab93198be6e4d`. It is preserved with the original finding, actual tool streams, unchanged tests and current passing evidence. Fresh review 25 (attempt `728dbdfc-20de-4b57-bc7a-10b36fe2917c`) accepted that exact candidate with no findings. Its context carried fresh native check outcomes, hashes and bounded scrubbed logs; the reviewer independently inspected the source. The same master now records 25/25 reservations. Earlier failures, findings and consumed counters remain intact; no new allowance or automatic retry was created.
 
 ## Verification and limits
 
-The last full aggregate ran 209 tests in 411.072 seconds, `OK (skipped=1)`; Windows denied native file-symlink creation (WinError 1314). Changed areas subsequently passed: installer 8, review handoff 3, existing native integration bridge 1, direct-runtime native process 19, privacy 4 (same known skip), CLI 12, checks 11, review 9 and running-check cancellation 1. These focused results are separate from the earlier aggregate, not a claimed new full-suite run. SQLite integrity/foreign-key checks passed for both retained databases.
+The full current suite ran **216 tests in 386.657 seconds**, across four isolated process groups. All groups passed; one native file-symlink test was skipped because Windows denied that privilege (WinError 1314). The run includes the current installer, authenticated review handoff and repeated-secret regression, native process ownership, recovery, integration, scheduler, CLI, memory and privacy cases. Both retained databases passed integrity and foreign-key checks; the installed package matches all 32 source package files, its ownership manifest verified, and all 841 owned runtime files match their recorded hashes.
 
 An additional native regression demonstrated and fixed repeated long-secret leakage across an excerpt boundary; `2c6705e` masks known secret spans within the original visible window before replacement. Focused tests passed and an independent scoped review found no actionable issue. The fixed source is installed with retained upgrade backups.
 
 Generic workers do not inherit arbitrary desktop, plugin, hook or MCP authority. Required unsupported capabilities block the affected task. Native skill-context-budget warnings remain recorded, so explicit observed skill invocation does not guarantee every installed skill is automatically discoverable. Dependency/rebase and shared-resource behavior are covered by deterministic fixtures; the live coding demonstration used two independent leaves and controller-managed serial integration.
 
-Detailed evidence remains under `.superpowers/sdd/2026-11-30-adaptive-orchestrator-plan/`, including `live-workflow/retained-review-completed-summary.json`, `early-live/installed-skill-recovery-1-report.md`, copied-runtime reports and native test logs. Repair evidence and the unexecuted final-review successor are under the locally ignored `scratch/repair-acceptance/` tree. Raw streams remain private.
+Detailed evidence remains under `.superpowers/sdd/2026-11-30-adaptive-orchestrator-plan/`, including `live-workflow/retained-review-completed-summary.json`, `early-live/installed-skill-recovery-1-report.md`, copied-runtime reports and native test logs. Repair evidence and the completed successor summary are under the locally ignored `scratch/repair-acceptance/` tree. Raw streams remain private.
 
-The full release is not marked production accepted until the remaining fresh repair review passes. No 25th call, push or deployment has occurred.
+The main workflow, installed skill invocation and live repair/review acceptance checks described here passed on this Windows host. No unresolved finding remains in these demonstrations. The scope and operating limits above still apply; this is not a claim that every project or integration has been verified. No push or deployment occurred.
