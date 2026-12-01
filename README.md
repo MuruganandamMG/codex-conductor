@@ -1,6 +1,6 @@
 # Codex Conductor
 
-**A local, Windows-first control plane for substantial Codex CLI work.** Give it a repository and a request; Codex Flow plans the work, waits for your approval, coordinates isolated workers, verifies the result, and keeps durable recovery evidence.
+**A local, Windows-first control plane for substantial Codex CLI work.** Give it a repository and a request; Codex Flow plans the work, waits for your approval, coordinates workers in owned Git worktrees, verifies the result, and keeps recovery evidence.
 
 ![Codex Conductor coordinates isolated workers and verifies their changes](docs/images/codex-conductor-hero.png)
 
@@ -30,36 +30,32 @@ Codex Flow uses your existing Codex CLI sign-in. It has no API-key fallback and 
 - Git
 - A supported Codex CLI installation and an active CLI-managed ChatGPT sign-in
 
-When the CLI runs inside a Codex sandbox, its Python executable must also be runnable there. On this host the Windows Store execution alias could run in the user's terminal but failed inside the sandbox. The installed launcher now uses a separately owned, directly runnable Python runtime.
+When the CLI runs inside a Codex sandbox, its Python executable must also be runnable there. A Windows Store execution alias may work in an ordinary terminal yet fail inside the sandbox. If so, install with `--runtime-python` pointing to a directly runnable Python executable (see below).
 
 Installed Codex capabilities, account usage, desktop sessions, and external tool availability can affect unattended execution. `doctor` reports discovery; only bounded live probes provide probe evidence, and those can consume account usage.
 
-## Try it from this checkout
+## Quick start
 
-In PowerShell, from the repository root:
-
-```powershell
-$env:PYTHONPATH = Join-Path (Get-Location) 'src'
-python -m codex_flow --help
-python -m codex_flow doctor --repo 'D:\My Project'
-```
-
-Prepare a UTF-8 request file, then start a run:
+After installation, prepare a nonempty UTF-8 request file and run these commands in PowerShell. Replace the example paths with your Git repository and request file:
 
 ```powershell
-python -m codex_flow start --repo 'D:\My Project' --request-file 'D:\Requests\change.md'
+codex-flow doctor --repo 'D:\My Project'
+codex-flow start --repo 'D:\My Project' --request-file 'D:\Requests\change.md'
 ```
 
-Starting can use account usage to plan. The run waits for approval before full execution. Use the returned run UUID and exact approval hash:
+`start` returns JSON containing `run_id`, `state`, `approval_hash`, and the proposed `plan`. Planning may consume account usage. Review the plan and save the returned values; an awaiting-approval result exits with code 2. Then approve that exact plan and continue:
 
 ```powershell
-python -m codex_flow status RUN_UUID --json
-python -m codex_flow approve RUN_UUID --plan-hash EXACT_CURRENT_HASH
-python -m codex_flow resume RUN_UUID
-python -m codex_flow report RUN_UUID
+codex-flow status RUN_UUID --json
+codex-flow approve RUN_UUID --plan-hash EXACT_CURRENT_APPROVAL_HASH
+codex-flow resume RUN_UUID
+codex-flow status RUN_UUID --json
+codex-flow report RUN_UUID
 ```
 
-Run IDs must be explicit; the CLI never guesses the latest run. Approval applies only to the current plan. Configuration changes use `revise RUN_UUID --config FILE` and may require approval again.
+Use the `approval_hash` from the current `start` or `status` output as `EXACT_CURRENT_APPROVAL_HASH`. `report` prints the path of its JSON evidence file; add `--destination 'D:\Reports\run.json'` to choose a path. Inspect `state` and the report before treating a run as complete. A run needing attention may require a decision or a later `resume`.
+
+Run IDs must be explicit; the CLI never guesses the latest run. Approval applies only to the current plan. Configuration changes use `revise RUN_UUID --config FILE` and may require approval again. To run from this checkout without installing, set `$env:PYTHONPATH = Join-Path (Get-Location) 'src'` from the repository root and replace `codex-flow` above with `python -m codex_flow`.
 
 For offline or controller use, `start --plan-file FILE` accepts validated plan JSON instead of invoking a planner.
 
@@ -82,20 +78,23 @@ For offline or controller use, `start --plan-file FILE` accepts validated plan J
 | `waive RUN_UUID ...` | Record a reason for a specific reviewed finding |
 | `restore RUN_UUID --task TASK --checkpoint COMMIT` | Restore an owned, quiescent worker checkpoint |
 
-See `python -m codex_flow COMMAND --help` for each command's required arguments. A successful `pause` or `cancel` command means the request was accepted; cancellation is complete only after status confirms `cancelled` and owned process termination is verified.
+See `codex-flow COMMAND --help` for each command's required arguments. A successful `pause` or `cancel` command means the request was accepted; cancellation is complete only after status confirms `cancelled` and owned process termination is verified.
 
 ## Install the CLI and skill
 
 The source installer is dry-run by default. Review its proposed targets before adding `--apply`:
 
 ```powershell
+$env:PYTHONPATH = Join-Path (Get-Location) 'src'
 python -m codex_flow.installer `
-  --source 'D:\CLI-Main' `
+  --source (Get-Location).Path `
   --environment "$HOME\.codex-flow\installation\venv" `
   --skill-dir "$HOME\.codex\skills\codex-orchestrate" `
   --launcher "$HOME\.local\bin\codex-flow.cmd" `
   --runtime-root "$HOME\.codex-flow\state"
 ```
+
+Run this from the checkout root. The command prints a dry-run proposal; repeat it with `--apply` only after reviewing its targets. Open a new PowerShell session or add the selected launcher directory to PATH, then check `codex-flow --help`. The installer does not add that directory to PATH.
 
 The installer and CLI use `~/.codex-flow/state` by default for the schema lease and private run data. `--runtime-root` or `CODEX_FLOW_RUNTIME_ROOT` selects an exact custom private state root; use the same root for installation and CLI operations. New runs place worktrees in a `worktrees` sibling of the selected state root. Existing installations with a different schema root must retain that root for an upgrade and explicitly select it when running the CLI. The config parent is ordinary user configuration, not the private state root.
 
@@ -103,7 +102,7 @@ Installation does not edit PATH, Codex authentication, Codex configuration, MCP 
 
 Upgrades validate hashes for owned files and preserve backups. Modified installed files cause refusal. Uninstall is also a dry run until `--apply` is provided; it removes only identity- and hash-verified targets. Run data and upgrade backups remain for recovery.
 
-To pin a directly runnable Python executable, add `--runtime-python 'C:\Path\To\Python\python.exe'` to the installer command. The launcher uses isolated imports from its owned package environment. The manifest records the executable path and SHA-256; upgrades retain the selection, and upgrades/uninstall refuse a changed executable. Uninstall retains that external runtime. This host uses `C:\Users\Muruganandam\.codex-flow\python-runtime\python.exe`, copied from the existing signed Python installation with its license and a file hash manifest; PATH and registry settings were preserved.
+To pin a directly runnable Python executable, add `--runtime-python 'C:\Path\To\Python\python.exe'` to the installer command. Choose an executable accessible in the Codex sandbox; test the installed launcher there if workers need to invoke it. The launcher uses isolated imports from its owned package environment. The manifest records the executable path and SHA-256; upgrades retain the selection, and upgrades/uninstall refuse a changed executable. Uninstall retains that external runtime. For the verified Windows host, a user-owned copy of the existing signed Python installation, with its license and file hash manifest, supplied this executable; PATH and registry settings were preserved.
 
 ## Safety and evidence
 
@@ -117,4 +116,4 @@ Supported CLI versions, model settings, plugin transport, OAuth, desktop session
 
 ## Development status
 
-The installed CLI, actual skill-file read and sandboxed launcher invocation have been observed. The approved two-worker live workflow passed independent task reviews, combined checks, integration and final review while preserving the source checkout. The remaining live repair acceptance is tracked in the [Windows verification report](docs/verification/2026-11-30-windows-acceptance.md). Source or installer tests alone do not establish production acceptance.
+On the verified Windows host, the installed CLI and skill were invoked inside an actual Codex sandbox. An approved two-worker run passed task reviews, combined checks, integration and final review while preserving the source checkout. A separate live repair demonstration passed both native checks and a fresh independent final review with no findings. See the [Windows verification report](docs/verification/2026-11-30-windows-acceptance.md) for the exercised cases and limits. Unsupported tool or desktop capabilities can still block a task; these observations do not establish compatibility with every installation or integration.
