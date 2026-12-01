@@ -5,6 +5,7 @@ from collections.abc import Sequence
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -24,15 +25,17 @@ def _parser():
     parser = _Parser(prog="codex-flow", description="Local Codex orchestration with exact plan approval.")
     parser.add_argument("--runtime-root", type=Path, help="private state root (default: ~/.codex-flow/state)")
     commands = parser.add_subparsers(dest="command")
-    for command in ("config", "doctor", "start"):
+    for command in ("config", "doctor", "start", "run"):
         child = commands.add_parser(command)
         child.add_argument("--repo", type=Path, default=Path.cwd())
-        if command in ("config", "start"):
+        if command in ("config", "start", "run"):
             child.add_argument("--project-config", type=Path)
         if command == "doctor": child.add_argument("--live", action="store_true")
         if command == "start":
             child.add_argument("--request-file", type=Path, required=True)
             child.add_argument("--plan-file", type=Path, help="validated plan JSON instead of invoking a planner")
+        if command == "run":
+            child.add_argument("prompt", help="describe the change to plan and execute")
     for command in ("status", "approve", "resume", "revise", "pause", "cancel", "diff", "accept", "waive", "restore", "report"):
         child = commands.add_parser(command)
         child.add_argument("run_id")
@@ -135,7 +138,9 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
             raise InvocationError("Workers cannot administer controller runs")
         if hasattr(args, "run_id") and str(UUID(args.run_id)) != args.run_id:
             raise InvocationError("Use an explicit canonical run UUID")
-        if args.command in ("config", "doctor", "start"):
+        if args.command == "run" and (not args.prompt.strip() or len(args.prompt.encode('utf-8')) > 1024 * 1024):
+            raise InvocationError("Request must be nonempty and no larger than 1 MiB")
+        if args.command in ("config", "doctor", "start", "run"):
             overrides = {"project_config": args.project_config} if getattr(args, "project_config", None) else {}
             config = load_config(args.repo, overrides)
             if args.command == "config":
@@ -153,10 +158,11 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
         storage = controller._store(store, args.runtime_root or runtime_root)
         root = args.runtime_root or runtime_root or storage.path.parent
         manager = workspace_manager or WorkspaceManager(
-            root, checkout_root=root.parent / "worktrees" if args.command == "start" else None)
-        if args.command == "start":
-            request = _read(args.request_file, "Request")
-            plan = parse_plan(json.loads(_read(args.plan_file, "Plan")), config) if args.plan_file else None
+            root, checkout_root=root.parent / "worktrees" if args.command in ("start", "run") else None)
+        if args.command in ("start", "run"):
+            request = args.prompt if args.command == "run" else _read(args.request_file, "Request")
+            plan_file = getattr(args, 'plan_file', None)
+            plan = parse_plan(json.loads(_read(plan_file, "Plan")), config) if plan_file else None
             if runtime is None and planner is None and plan is None:
                 from .runtime import create_runtime
                 runtime = create_runtime(storage, root, workspace_manager=manager)
@@ -164,6 +170,35 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
             if runtime is not None: kwargs["runtime"] = runtime
             run = asyncio.run(controller.start_run(args.repo, request, config, **kwargs))
             _print(_summary(run))
+            if args.command == "run" and run_state(run) == "awaiting_approval":
+                if not sys.stdin.isatty():
+                    return 2
+                try:
+                    approval = input("Approve this exact plan and run? [y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    return 2
+                if approval not in ("y", "yes"):
+                    return 2
+                run = controller.approve_run(run.run_id, _summary(run)['approval_hash'], store=storage)
+                if runtime is None and dispatch is None and attempt_factory is None:
+                    from .runtime import create_runtime
+                    runtime = create_runtime(storage, root, workspace_manager=manager)
+                options = dict(store=storage, runtime_root=root, dispatch=dispatch,
+                               attempt_factory=attempt_factory, resume=True)
+                if runtime is not None: options['runtime'] = runtime
+                run = asyncio.run(controller.advance_run(run.run_id, **options))
+                result = _summary(run)
+                if run_state(run) == "completed":
+                    from .report import render_report
+                    destination = manager._run(run.run_id)
+                    workspace = manager._load(destination / "integration.json")
+                    patch = destination / "candidate.patch"
+                    manager.export_patch(workspace, patch)
+                    report = destination / ("report-" + uuid4().hex + ".json")
+                    render_report(run.run_id, report, store=storage, workspace_manager=manager)
+                    result.update(patch=str(patch), report=str(report))
+                _print(result)
             return _exit(run)
         run = storage.read_run(args.run_id)
         if args.command == "status":

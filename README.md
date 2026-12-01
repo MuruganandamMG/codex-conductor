@@ -6,7 +6,7 @@
 
 ### The CLI in action
 
-This terminal preview is rendered from the current checkout's actual `python -m codex_flow --help` output.
+CLI help preview. Run `codex-flow --help` for the current command list.
 
 ![Codex Flow CLI help running in PowerShell](docs/images/cli-help-preview.svg)
 
@@ -36,7 +36,25 @@ Installed Codex capabilities, account usage, desktop sessions, and external tool
 
 ## Quick start
 
-After installation, prepare a nonempty UTF-8 request file and run these commands in PowerShell. Replace the example paths with your Git repository and request file:
+After global installation, run one command from any PowerShell terminal:
+
+```powershell
+codex-flow run "Fix the login bug and add regression tests" --repo 'D:\My Project'
+```
+
+From inside your Git project, omit `--repo`:
+
+```powershell
+codex-flow run "Build the feature described here"
+```
+
+The command creates the plan, shows its exact approval hash, and asks `Approve this exact plan and run? [y/N]`. Enter `y` to execute checks, independent review and integration in the same command. On completion it prints the report and patch paths. No request file or separate approve/resume command is needed. The original checkout stays unchanged; inspect the generated patch before applying it.
+
+A noninteractive terminal does not approve automatically: the run remains saved awaiting approval and exits with code 2. If execution needs attention, use the printed run ID to resume later.
+
+### Manual lifecycle (optional)
+
+For scripts or separate planning/execution, prepare a nonempty UTF-8 request file and use:
 
 ```powershell
 codex-flow doctor --repo 'D:\My Project'
@@ -63,6 +81,7 @@ For offline or controller use, `start --plan-file FILE` accepts validated plan J
 
 | Command | Purpose |
 | --- | --- |
+| `run "REQUEST" [--repo REPO]` | Plan, confirm, execute and export results in one command |
 | `doctor --repo REPO` | Read-only local capability discovery |
 | `doctor --repo REPO --live` | Request bounded live capability probes; may consume account usage |
 | `config --repo REPO` | Show effective settings and where they came from |
