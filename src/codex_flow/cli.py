@@ -73,10 +73,14 @@ def _print(value): print(json.dumps(redact(canonical_data(value)), indent=2, sor
 
 def _summary(run):
     event = latest_event(run, "plan_ready")
-    return {"run_id": run.run_id, "state": run_state(run), "version": run.version,
+    result = {"run_id": run.run_id, "state": run_state(run), "version": run.version,
             "approval_hash": event.get("approval_hash") if event else None,
             "plan": event.get("plan") if event else None,
             "model_calls": run.model_calls, "repair_calls": run.repair_calls}
+    if result['state'] in ('needs_attention', 'failed'):
+        failure = latest_event(run, result['state']) or {}
+        result.update({key: failure[key] for key in ('reason', 'detail', 'category') if key in failure})
+    return result
 
 
 def _exit(run):

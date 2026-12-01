@@ -36,6 +36,8 @@ Installed Codex capabilities, account usage, desktop sessions, and external tool
 
 ## Quick start
 
+The target must be a Git repository. For a new empty folder, run `git init` there once before starting.
+
 After global installation, run one command from any PowerShell terminal:
 
 ```powershell
