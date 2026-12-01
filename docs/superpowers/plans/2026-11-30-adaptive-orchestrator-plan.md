@@ -10,7 +10,7 @@
 
 **Spec:** [Adaptive design](../specs/2026-11-30-adaptive-orchestrator-design.md).
 
-**Status:** Implementation in progress following user authorization to start with agents. Task 1 is implemented, independently reviewed and verified; later tasks and production release remain incomplete. Earlier sequential-only documents remain unchanged.
+**Status (2026-12-01):** All twelve implementation streams have source changes, and the CLI/skill are installed. The final aggregate ran 209 tests successfully with one native-symlink privilege skip. Both real coding workers produced scoped edits and the controller's unchanged approved tests passed. Full live review/integration and fresh-session skill acceptance are blocked by the saved account's observed usage limit at 16/24 shared reservations. State, edits, counters and exact approval remain preserved; subscription gates are closed. See the [acceptance evidence](../../verification/2026-11-30-windows-acceptance.md) for results, limitations and remaining gates. The detailed checklists below retain the original acceptance requirements; source implementation alone does not mark them passed. Earlier sequential-only documents remain unchanged.
 
 **Plan revision:** This verification pass clarified active-run control requests, configuration revision commands, explicit process environment/cancellation inputs, Windows scope normalization and early live feasibility testing. These are proposed contracts; no runtime pass is implied.
 
