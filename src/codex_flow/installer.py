@@ -41,7 +41,23 @@ def _verify(environment):
         raise ValueError("Owned installation files changed; preserve and inspect them before upgrade/uninstall")
     if not launcher.is_file() or _hash(launcher) != data["launcher_hash"]:
         raise ValueError("Owned launcher changed; refusing replacement/removal")
+    if data.get("runtime_python") is not None:
+        runtime_python = _runtime_python(data["runtime_python"])
+        if _hash(runtime_python) != data.get("runtime_python_hash"):
+            raise ValueError("External runtime Python changed; refusing upgrade/removal")
     return data, skill, launcher
+
+
+def _runtime_python(path):
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        raise ValueError("Runtime Python must be an absolute executable path")
+    candidate = _safe_path(candidate)
+    if any(char in str(candidate) for char in '%!^&\r\n'):
+        raise ValueError("Runtime Python path contains unsupported batch expansion characters")
+    if not candidate.is_file() or candidate.name.lower() != "python.exe":
+        raise ValueError("Runtime Python must identify an existing python.exe file")
+    return candidate
 
 
 def _targets(source, environment, skill, launcher):
@@ -58,7 +74,8 @@ def _targets(source, environment, skill, launcher):
     return source, environment, skill, launcher
 
 
-def install(source: Path, environment: Path, skill: Path, launcher: Path, *, dry_run=True, schema_root=None):
+def install(source: Path, environment: Path, skill: Path, launcher: Path, *, dry_run=True, schema_root=None,
+            runtime_python=None):
     if not dry_run and (os.environ.get("CODEX_FLOW_WORKER") or os.environ.get("CODEX_FLOW_WORKER_RUN_ID")):
         raise PermissionError("Workers cannot install controller entry points")
     source, environment, skill, launcher = _targets(source, environment, skill, launcher)
@@ -73,8 +90,17 @@ def install(source: Path, environment: Path, skill: Path, launcher: Path, *, dry
     selected_schema = _safe_path(schema_root if schema_root is not None else default_runtime_root())
     if previous and selected_schema != Path(previous["schema_root"]):
         raise ValueError("Upgrade requires the original runtime schema lease")
+    if runtime_python is None and previous:
+        runtime_python = previous.get("runtime_python")
+    runtime_python = _runtime_python(runtime_python) if runtime_python is not None else None
+    if runtime_python is not None and (runtime_python.is_relative_to(environment) or
+                                       runtime_python.is_relative_to(skill) or
+                                       environment.is_relative_to(runtime_python)):
+        raise ValueError("External runtime Python must remain outside owned installation targets")
+    runtime_python_hash = _hash(runtime_python) if runtime_python is not None else None
     result = {"dry_run": dry_run, "environment": str(environment), "skill": str(skill), "launcher": str(launcher),
-              "schema_root": str(selected_schema) if selected_schema else None, "backup": None}
+              "schema_root": str(selected_schema) if selected_schema else None, "backup": None,
+              "runtime_python": str(runtime_python) if runtime_python is not None else None}
     if dry_run: return result
     if schema_root is None:
         from .config import prepare_default_runtime_root
@@ -83,6 +109,8 @@ def install(source: Path, environment: Path, skill: Path, launcher: Path, *, dry
     from .locks import file_lock
     ensure_private_root(selected_schema)
     with file_lock(selected_schema / ".schema.lock", exclusive=True, timeout=0):
+        if runtime_python is not None and _hash(_runtime_python(runtime_python)) != runtime_python_hash:
+            raise ValueError("External runtime Python changed before installation")
         if previous:
             # Validate again under the exclusive upgrade lease before moving owned files.
             _verify(environment)
@@ -105,11 +133,21 @@ def install(source: Path, environment: Path, skill: Path, launcher: Path, *, dry
         skill.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source / "skills/codex-orchestrate", skill)
         launcher.parent.mkdir(parents=True, exist_ok=True)
-        python = environment / "Scripts/python.exe"
-        launcher.write_text('@echo off\n@rem codex-flow owned ' + uuid4().hex + '\n"' + str(python) + '" -B -m codex_flow %*\n', encoding="utf-8")
+        python = runtime_python or environment / "Scripts/python.exe"
+        if runtime_python is None:
+            command = '"' + str(python) + '" -B -m codex_flow %*\n'
+        else:
+            package_path = (environment / "Lib/site-packages").as_posix().encode("utf-8").hex()
+            code = ("import runpy,sys;sys.path.insert(0,bytes.fromhex('" + package_path +
+                    "').decode('utf-8'));sys.argv[0]='codex-flow';runpy.run_module('codex_flow',run_name='__main__')")
+            command = '"' + str(python) + '" -B -I -c "' + code + '" %*\n'
+        launcher.write_text('@echo off\n@rem codex-flow owned ' + uuid4().hex + '\n' + command, encoding="utf-8")
         manifest = {"schema": 1, "environment": str(environment), "skill": str(skill), "launcher": str(launcher),
                     "schema_root": str(selected_schema), "environment_files": _files(environment),
                     "skill_files": _files(skill), "launcher_hash": _hash(launcher)}
+        if runtime_python is not None:
+            manifest["runtime_python"] = str(runtime_python)
+            manifest["runtime_python_hash"] = runtime_python_hash
         (environment / _MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
     return result
 
@@ -142,6 +180,7 @@ def main(argv=None):
     parser.add_argument("--skill-dir", type=Path)
     parser.add_argument("--launcher", type=Path)
     parser.add_argument("--runtime-root", type=Path)
+    parser.add_argument("--runtime-python", type=Path)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--uninstall", action="store_true")
     args = parser.parse_args(argv)
@@ -152,7 +191,8 @@ def main(argv=None):
             if not all((args.source, args.skill_dir, args.launcher)):
                 parser.error("installation requires --source, --skill-dir and --launcher")
             result = install(args.source, args.environment, args.skill_dir, args.launcher,
-                             schema_root=args.runtime_root, dry_run=not args.apply)
+                             schema_root=args.runtime_root, runtime_python=args.runtime_python,
+                             dry_run=not args.apply)
         print(json.dumps(result, indent=2))
         return 0
     except (ValueError, OSError):

@@ -1,4 +1,5 @@
 import contextlib
+import json
 import io
 import os
 import shutil
@@ -97,6 +98,62 @@ class SkillTest(unittest.TestCase):
             uninstall(self.environment, dry_run=False)
         self.assertTrue(self.environment.is_dir())
         self.assertEqual(self.launcher.read_text(), "foreign replacement")
+
+    def test_direct_base_python_launcher_isolated_and_upgrade_retains_selection(self):
+        base = Path.home() / ".codex-flow" / "python-runtime" / "python.exe"
+        if not base.is_file():
+            self.skipTest("Owned direct base Python runtime is not installed")
+        schema = self.tmp / "runtime"
+        install(self.source, self.environment, self.skill, self.launcher, dry_run=False,
+                schema_root=schema, runtime_python=base)
+        manifest = json.loads((self.environment / ".codex-flow-install.json").read_text())
+        self.assertEqual(manifest["runtime_python"], str(base.resolve()))
+        self.assertEqual(len(manifest["runtime_python_hash"]), 64)
+        launcher_text = self.launcher.read_text()
+        self.assertIn('" -B -I -c "', launcher_text)
+        self.assertNotIn(str(self.environment / "Lib/site-packages"), launcher_text)
+        powershell = shutil.which("pwsh") or shutil.which("powershell")
+        self.assertIsNotNone(powershell)
+        env = {**os.environ, "PYTHONPATH": str(self.tmp / "poison")}
+        script = "& $env:CODEX_FLOW_TEST_LAUNCHER --help\nexit $LASTEXITCODE"
+        env["CODEX_FLOW_TEST_LAUNCHER"] = str(self.launcher)
+        completed = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+                                   cwd=self.tmp, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("doctor", completed.stdout)
+        upgraded = install(self.source, self.environment, self.skill, self.launcher, dry_run=False,
+                           schema_root=schema)
+        self.assertTrue(Path(upgraded["backup"]).is_dir())
+        manifest2 = json.loads((self.environment / ".codex-flow-install.json").read_text())
+        self.assertEqual(manifest2["runtime_python"], str(base.resolve()))
+        uninstall(self.environment, dry_run=False)
+        self.assertTrue(base.is_file())
+
+    def test_external_runtime_change_blocks_upgrade_and_uninstall(self):
+        runtime = self.tmp / "external" / "python.exe"
+        runtime.parent.mkdir()
+        runtime.write_bytes(b"synthetic runtime identity")
+        install(self.source, self.environment, self.skill, self.launcher, dry_run=False,
+                schema_root=self.tmp / "runtime", runtime_python=runtime)
+        runtime.write_bytes(b"changed external runtime identity")
+        with self.assertRaisesRegex(ValueError, "External runtime Python changed"):
+            install(self.source, self.environment, self.skill, self.launcher, dry_run=False,
+                    schema_root=self.tmp / "runtime")
+        with self.assertRaisesRegex(ValueError, "External runtime Python changed"):
+            uninstall(self.environment, dry_run=False)
+        self.assertTrue(self.environment.exists())
+        self.assertTrue(self.launcher.exists())
+
+    def test_runtime_python_path_is_absolute_and_batch_safe(self):
+        with self.assertRaisesRegex(ValueError, "absolute"):
+            install(self.source, self.environment, self.skill, self.launcher,
+                    runtime_python=Path("python.exe"))
+        bad = self.tmp / "runtime%bad" / "python.exe"
+        bad.parent.mkdir()
+        bad.write_bytes(b"synthetic")
+        with self.assertRaisesRegex(ValueError, "batch expansion"):
+            install(self.source, self.environment, self.skill, self.launcher,
+                    runtime_python=bad)
 
 
 if __name__ == "__main__": unittest.main()
