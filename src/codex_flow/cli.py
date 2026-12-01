@@ -83,6 +83,20 @@ def _summary(run):
     return result
 
 
+def _prepare_repository(path):
+    from .workspace import _git, _safe_path
+    repo = _safe_path(path)
+    if not repo.is_dir():
+        raise InvocationError('Project folder does not exist: ' + str(repo))
+    result = _git(repo, 'rev-parse', '--show-toplevel', check=False, env={'LC_ALL': 'C'})
+    if result.returncode:
+        if 'not a git repository' not in result.stderr.decode('utf-8', 'replace'):
+            raise InvocationError('Cannot access project Git metadata')
+        _git(repo, 'init')
+        print('Initialized Git repository: ' + str(repo), file=sys.stderr)
+    return repo
+
+
 def _exit(run):
     state = run_state(run)
     if state == "awaiting_approval": return 2
@@ -144,6 +158,8 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
             raise InvocationError("Use an explicit canonical run UUID")
         if args.command == "run" and (not args.prompt.strip() or len(args.prompt.encode('utf-8')) > 1024 * 1024):
             raise InvocationError("Request must be nonempty and no larger than 1 MiB")
+        if args.command == "run":
+            args.repo = _prepare_repository(args.repo)
         if args.command in ("config", "doctor", "start", "run"):
             overrides = {"project_config": args.project_config} if getattr(args, "project_config", None) else {}
             config = load_config(args.repo, overrides)

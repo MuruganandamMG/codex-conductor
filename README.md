@@ -36,7 +36,7 @@ Installed Codex capabilities, account usage, desktop sessions, and external tool
 
 ## Quick start
 
-The target must be a Git repository. For a new empty folder, run `git init` there once before starting.
+`run` initializes Git automatically when the selected folder is not yet a repository. Existing files are preserved; no separate `git init` command is needed.
 
 After global installation, run one command from any PowerShell terminal:
 
