@@ -6,6 +6,7 @@ from dataclasses import replace
 import inspect
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -42,6 +43,18 @@ class Runtime:
         self.runner=runner
         self.reporter=reporter
         self.check_env=dict(os.environ if env is None else env)
+        # A Store alias can be on the caller's PATH even when this controller
+        # uses a directly installed interpreter. Keep child resolution local to
+        # this Runtime; never change the caller or the user's global environment.
+        python=Path(sys.executable).resolve()
+        self.controller_python=(python if python.name.lower()=='python.exe' and python.is_file()
+                                and 'windowsapps' not in {part.lower() for part in python.parts} else None)
+        if self.controller_python is not None:
+            path_keys=[key for key in self.check_env if key.upper()=='PATH']
+            if len(path_keys)<=1:
+                key=path_keys[0] if path_keys else 'PATH'
+                previous=self.check_env.get(key,'')
+                self.check_env[key]=str(python.parent)+(os.pathsep+previous if previous else '')
         self.env=stage_environment(self.check_env)
         self.skill_paths=dict(skill_paths or {})
         self._reports={}
@@ -163,11 +176,25 @@ class Runtime:
                 if len(data)>64000: raise RuntimeUnavailable('Planning instructions exceed bound')
                 guidance.append(f'{path}:\n{data.decode("utf-8-sig")}')
         schema=(Path(__file__).with_name('schemas')/'plan.json').read_text(encoding='utf-8')
+        capabilities=('Allowed logical task tools (exact policy names): '+json.dumps(list(config.policy.allowed_tools))+
+                '\nEvery tasks[].tools entry must be one of these exact names; use [] when none are required. '+
+                'These are logical capabilities, not model tool API names. Never substitute functions.exec, '+
+                'exec_command, apply_patch or another API name unless explicitly listed above. '+
+                'The shell capability covers command execution and file edits within approved task scopes.\n'+
+                'The current planning role is read-only and must inspect without editing. After plan approval, the '+
+                'controller provisions isolated owned worker workspaces; implementation and repair run with '+
+                'workspace-write access within declared write_scopes. Review is read-only; the controller runs approved checks. '+
+                'Do not add requirements or tasks for framework planning, review, workspace provisioning, or permission changes. '+
+                'Use manual criteria only when the user explicitly requires human acceptance; otherwise define reproducible automatic checks.\n')
+        if self.controller_python is not None:
+            capabilities+=('Controller Python executable (absolute native path, usable for check argv[0]): '+
+                    str(self.controller_python)+'\nIts parent is prepended to this run\'s worker and check PATH. '+
+                    'Prefer this executable for Python checks; do not use a WindowsApps execution alias.\n')
         prompt=('Create a complete executable task graph for this explicit user request:\n'+request+
                 '\nRespect user constraints and project guidance. Do not edit product files. Each requirement needs criteria; '+
                 'each automatic criterion needs approved reproducible checks. Declare narrow write scopes, dependencies, risks, '+
                 'interface contracts, skills and tools. Do not invent successful evidence. High-risk tasks require configured strong pools.\n'+
-                '\n'.join(guidance)+'\nRequired plan output schema:\n'+schema)
+                capabilities+'\n'.join(guidance)+'\nRequired plan output schema:\n'+schema)
         if len(prompt)>60000: raise RuntimeUnavailable('Planning context exceeds bound')
         result=await self._invoke(run_id,'planning',spec,ContextBundle(prompt,config,self.env))
         if result.outcome!='completed' or result.output is None: raise RuntimeUnavailable(result.error or 'Planning failed')
