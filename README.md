@@ -30,6 +30,8 @@ Codex Flow uses your existing Codex CLI sign-in. It has no API-key fallback and 
 - Git
 - A supported Codex CLI installation and an active CLI-managed ChatGPT sign-in
 
+When the CLI runs inside a Codex sandbox, its Python executable must also be runnable there. On this host the Windows Store execution alias could run in the user's terminal but failed inside the sandbox. The installed launcher now uses a separately owned, directly runnable Python runtime.
+
 Installed Codex capabilities, account usage, desktop sessions, and external tool availability can affect unattended execution. `doctor` reports discovery; only bounded live probes provide probe evidence, and those can consume account usage.
 
 ## Try it from this checkout
@@ -101,6 +103,8 @@ Installation does not edit PATH, Codex authentication, Codex configuration, MCP 
 
 Upgrades validate hashes for owned files and preserve backups. Modified installed files cause refusal. Uninstall is also a dry run until `--apply` is provided; it removes only identity- and hash-verified targets. Run data and upgrade backups remain for recovery.
 
+To pin a directly runnable Python executable, add `--runtime-python 'C:\Path\To\Python\python.exe'` to the installer command. The launcher uses isolated imports from its owned package environment. The manifest records the executable path and SHA-256; upgrades retain the selection, and upgrades/uninstall refuse a changed executable. Uninstall retains that external runtime. This host uses `C:\Users\Muruganandam\.codex-flow\python-runtime\python.exe`, copied from the existing signed Python installation with its license and a file hash manifest; PATH and registry settings were preserved.
+
 ## Safety and evidence
 
 - Workers operate in owned worktrees with bounded writable roots and tool policy. A worker marker adds an administrative guard; it is not the isolation boundary.
@@ -113,4 +117,4 @@ Supported CLI versions, model settings, plugin transport, OAuth, desktop session
 
 ## Development status
 
-This repository is under active development. Source and installer tests do not, by themselves, demonstrate installed command discovery, a fresh Codex skill discovery session, live sandbox/tool probes, or account-level acceptance. Those release checks must be observed before claiming the full adaptive release is accepted.
+The installed CLI, actual skill-file read and sandboxed launcher invocation have been observed. The approved two-worker live workflow passed independent task reviews, combined checks, integration and final review while preserving the source checkout. The remaining live repair acceptance is tracked in the [Windows verification report](docs/verification/2026-11-30-windows-acceptance.md). Source or installer tests alone do not establish production acceptance.
