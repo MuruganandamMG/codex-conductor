@@ -65,7 +65,7 @@ The repaired candidate fingerprint is `93969b28873ef6eed2c645f21c3d3b0704af26150
 
 ## Verification and limits
 
-The full current suite ran **216 tests in 386.657 seconds**, across four isolated process groups. All groups passed; one native file-symlink test was skipped because Windows denied that privilege (WinError 1314). The run includes the current installer, authenticated review handoff and repeated-secret regression, native process ownership, recovery, integration, scheduler, CLI, memory and privacy cases. Both retained databases passed integrity and foreign-key checks; the installed package matches all 32 source package files, its ownership manifest verified, and all 841 owned runtime files match their recorded hashes.
+Before the single-command entry point was added, the full core suite ran **216 tests in 386.657 seconds**, across four isolated process groups. All groups passed; one native file-symlink test was skipped because Windows denied that privilege (WinError 1314). The run includes the current installer, authenticated review handoff and repeated-secret regression, native process ownership, recovery, integration, scheduler, CLI, memory and privacy cases. Both retained databases passed integrity and foreign-key checks; the installed package matches all 32 source package files, its ownership manifest verified, and all 841 owned runtime files match their recorded hashes.
 
 An additional native regression demonstrated and fixed repeated long-secret leakage across an excerpt boundary; `2c6705e` masks known secret spans within the original visible window before replacement. Focused tests passed and an independent scoped review found no actionable issue. The fixed source is installed with retained upgrade backups.
 
@@ -74,3 +74,10 @@ Generic workers do not inherit arbitrary desktop, plugin, hook or MCP authority.
 Detailed evidence remains under `.superpowers/sdd/2026-11-30-adaptive-orchestrator-plan/`, including `live-workflow/retained-review-completed-summary.json`, `early-live/installed-skill-recovery-1-report.md`, copied-runtime reports and native test logs. Repair evidence and the completed successor summary are under the locally ignored `scratch/repair-acceptance/` tree. Raw streams remain private.
 
 The main workflow, installed skill invocation and live repair/review acceptance checks described here passed on this Windows host. No unresolved finding remains in these demonstrations. The scope and operating limits above still apply; this is not a claim that every project or integration has been verified. No push or deployment occurred.
+
+
+## Single-command global entry point
+
+The installed CLI now supports `codex-flow run "REQUEST" --repo "D:\My Project"`, or `codex-flow run "REQUEST"` from the project folder. It plans, displays the exact plan/hash, obtains interactive confirmation, continues execution and exports report/patch paths in one invocation. Noninteractive input does not approve; refusal, EOF and a changed plan leave approval pending. Worker markers block the entry point.
+
+Seven new focused tests and the combined 19-test CLI suite passed using real temporary repositories and Store approval events; they verify source preservation, report/patch export, stale approval rejection, request size, worker guards, cwd/project config and refusal paths. The installed upgrade was verified from a fresh PowerShell in another directory with `codex-flow run --help`. This wrapper verification made no additional live model calls; the prior live core acceptance remains recorded above.
