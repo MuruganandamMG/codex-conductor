@@ -129,6 +129,7 @@ class AttemptResult:
     stderr_path: Path | None = None
     session_id: str | None = None
     output: dict[str, object] | None = None
+    validation_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

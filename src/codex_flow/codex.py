@@ -1,11 +1,14 @@
 """One local embedded Codex exec turn with bounded transport and verified output."""
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
 import re
+import threading
 from uuid import UUID
 
+from . import telemetry
 from .capabilities import (Unavailable, file_digest, local_inventory, metadata, pin_credential_store, server_names,
                            stage_environment, verify_launcher, verify_login, worker_controls)
 from .contracts import AttemptResult, AttemptSpec, ContextBundle, parse_plan
@@ -14,6 +17,111 @@ from .process import run_process
 
 _SCHEMAS = Path(__file__).with_name("schemas")
 _TYPE = {"integer": int, "string": str, "null": type(None), "array": list, "object": dict, "boolean": bool}
+_PREVIEW_LINE_LIMIT = 65536
+
+
+class _PreviewParser:
+    """Best-effort incremental JSONL activity preview; never authoritative."""
+
+    def __init__(self, emit):
+        self._emit = emit
+        self._buffer = ""
+        self._lock = threading.Lock()
+
+    def feed(self, text):
+        if not text:
+            return
+        with self._lock:
+            self._buffer += text
+            if "\n" not in self._buffer:
+                if len(self._buffer) > _PREVIEW_LINE_LIMIT:
+                    self._buffer = self._buffer[-_PREVIEW_LINE_LIMIT:]
+                return
+            lines = self._buffer.split("\n")
+            self._buffer = lines.pop()
+            if len(self._buffer) > _PREVIEW_LINE_LIMIT:
+                self._buffer = self._buffer[-_PREVIEW_LINE_LIMIT:]
+        for line in lines:
+            self._parse_line(line)
+
+    def _parse_line(self, line):
+        line = line.strip()
+        if not line:
+            return
+        try:
+            event = json.loads(line)
+        except Exception:
+            return
+        if not isinstance(event, dict):
+            return
+        activity = self._extract_activity(event)
+        if activity is not None:
+            self._emit(activity)
+
+    @staticmethod
+    def _extract_activity(event):
+        kind = event.get("type")
+        if kind == "thread.started":
+            return {"type": "activity", "message": "Codex session started"}
+        if kind == "turn.started":
+            return {"type": "activity", "message": "Turn started"}
+        if kind == "turn.completed":
+            return {"type": "activity", "message": "Turn completed"}
+        if kind in ("error", "turn.failed"):
+            info = event if kind == "error" else event.get("error")
+            if isinstance(info, dict) and isinstance(info.get("message"), str) and info["message"].strip():
+                return {"type": "activity", "message": info["message"].strip()[:200]}
+            return None
+        if kind in ("item.started", "item.updated", "item.completed") and isinstance(event.get("item"), dict):
+            item = event["item"]
+            activity = {"type": "activity"}
+            if isinstance(item.get("command"), (str, list)):
+                activity["command"] = item["command"]
+            if isinstance(item.get("file"), str) and item["file"]:
+                activity["file"] = item["file"]
+            elif isinstance(item.get("path"), str) and item["path"]:
+                activity["file"] = item["path"]
+            elif isinstance(item.get("changes"), list):
+                for change in item["changes"]:
+                    if isinstance(change, dict) and isinstance(change.get("path"), str) and change["path"]:
+                        activity["file"] = change["path"]
+                        break
+            msg = item.get("text") if item.get("type") in ("error", "reasoning", "agent_message") else item.get("message")
+            if item.get("type") == "agent_message" and isinstance(msg, str):
+                try:
+                    result = json.loads(msg)
+                    if isinstance(result, dict):
+                        msg = result.get('summary') or 'Result received; validating final output'
+                except (ValueError, RecursionError):
+                    pass
+            if isinstance(msg, str) and msg.strip():
+                activity["message"] = msg.strip()[:200]
+            return activity if len(activity) > 1 else None
+        activity = {"type": "activity"}
+        if isinstance(event.get("command"), (str, list)):
+            activity["command"] = event["command"]
+        if isinstance(event.get("file"), str) and event["file"]:
+            activity["file"] = event["file"]
+        elif isinstance(event.get("path"), str) and event["path"]:
+            activity["file"] = event["path"]
+        if isinstance(event.get("message"), str) and event["message"].strip():
+            activity["message"] = event["message"].strip()[:200]
+        return activity if len(activity) > 1 else None
+
+
+@contextmanager
+def preview_telemetry():
+    """Tee stdout JSONL lines into incremental activity events without altering protocol authority."""
+    outer = telemetry.capture()
+    parser = _PreviewParser(outer)
+
+    def sink(event):
+        outer(event)
+        if event.get("type") == "output" and event.get("stream") == "stdout":
+            parser.feed(event.get("text", ""))
+
+    with telemetry.bind_sink(sink):
+        yield
 
 
 class _ModelRerouted(Exception):
@@ -83,65 +191,69 @@ def _stage_error(event):
     return "turn-failed"
 
 
-def _parse_events(path, expected_session):
+def _parse_event_stream(stream, expected_session):
     session = None
     started = terminal = False
     final = None
-    with path.open("rb") as stream:
-        for line in stream:
-            try:
-                if not line.endswith(b"\n"):
-                    raise ValueError
-                event = _json(line.decode("utf-8"))
-                if not isinstance(event, dict) or not isinstance(event.get("type"), str):
-                    raise ValueError
-            except (ValueError, RecursionError):
-                raise Unavailable("invalid-jsonl") from None
-            kind = event["type"]
-            if kind == "thread.started":
-                if session or not _uuid(event.get("thread_id")):
-                    raise Unavailable("invalid-session")
-                session = event["thread_id"]
-                if expected_session and expected_session != session:
-                    raise Unavailable("session-mismatch")
-            elif kind == "turn.started":
-                if not session or started:
-                    raise Unavailable("unexpected-terminal")
-                started = True
-            elif kind in {"error", "turn.failed"}:
-                details = event if kind == "error" else event.get("error")
-                if not isinstance(details, dict) or not isinstance(details.get("message"), str):
-                    raise Unavailable("invalid-jsonl")
-                raise Unavailable(_stage_error(event))
-            elif kind == "turn.completed":
-                if not started or terminal:
-                    raise Unavailable("unexpected-terminal")
-                if not _valid_usage(event.get("usage")):
-                    raise Unavailable("invalid-jsonl")
-                terminal = True
-            elif kind in {"item.started", "item.updated", "item.completed"}:
-                if not started or terminal or not isinstance(event.get("item"), dict):
-                    raise Unavailable("invalid-jsonl")
-                item = event["item"]
-                if (kind == "item.completed" and item.get("type") == "error" and isinstance(item.get("message"), str)
-                        and item["message"].startswith("model rerouted: ")):
-                    raise _ModelRerouted(session)
-                if kind == "item.completed" and item.get("type") == "agent_message":
-                    if not isinstance(item.get("id"), str) or not item["id"].strip() or not isinstance(item.get("text"), str):
-                        raise Unavailable("invalid-jsonl")
-                    final = item.get("text")
-            elif (kind.startswith(("turn.", "thread.")) or "error" in event or event.get("terminal")
-                  or re.search(r"(?:error|fail|cancel|abort|finish|complet|terminat|ended|done|fatal|success)", kind, re.I)
-                  or str(event.get("status", "")).lower() in {"failed", "completed", "cancelled", "aborted", "done"}
-                  or not (re.search(r"(?:info|notice|progress|debug|trace|metric|usage|heartbeat|warn|delta)", kind, re.I)
-                          or event.get("level") in ("info", "debug", "trace", "warning"))):
+    for line in stream:
+        try:
+            if not line.endswith(b"\n"):
+                raise ValueError
+            event = _json(line.decode("utf-8"))
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise Unavailable("invalid-jsonl") from None
+        kind = event["type"]
+        if kind == "thread.started":
+            if session or not _uuid(event.get("thread_id")):
+                raise Unavailable("invalid-session")
+            session = event["thread_id"]
+            if expected_session and expected_session != session:
+                raise Unavailable("session-mismatch")
+        elif kind == "turn.started":
+            if not session or started:
                 raise Unavailable("unexpected-terminal")
-            # Other informational events remain in the original stream.
+            started = True
+        elif kind in {"error", "turn.failed"}:
+            details = event if kind == "error" else event.get("error")
+            if not isinstance(details, dict) or not isinstance(details.get("message"), str):
+                raise Unavailable("invalid-jsonl")
+            raise Unavailable(_stage_error(event))
+        elif kind == "turn.completed":
+            if not started or terminal:
+                raise Unavailable("unexpected-terminal")
+            if not _valid_usage(event.get("usage")):
+                raise Unavailable("invalid-jsonl")
+            terminal = True
+        elif kind in {"item.started", "item.updated", "item.completed"}:
+            if not started or terminal or not isinstance(event.get("item"), dict):
+                raise Unavailable("invalid-jsonl")
+            item = event["item"]
+            if (kind == "item.completed" and item.get("type") == "error" and isinstance(item.get("message"), str)
+                    and item["message"].startswith("model rerouted: ")):
+                raise _ModelRerouted(session)
+            if kind == "item.completed" and item.get("type") == "agent_message":
+                if not isinstance(item.get("id"), str) or not item["id"].strip() or not isinstance(item.get("text"), str):
+                    raise Unavailable("invalid-jsonl")
+                final = item.get("text")
+        elif (kind.startswith(("turn.", "thread.")) or "error" in event or event.get("terminal")
+              or re.search(r"(?:error|fail|cancel|abort|finish|complet|terminat|ended|done|fatal|success)", kind, re.I)
+              or str(event.get("status", "")).lower() in {"failed", "completed", "cancelled", "aborted", "done"}
+              or not (re.search(r"(?:info|notice|progress|debug|trace|metric|usage|heartbeat|warn|delta)", kind, re.I)
+                      or event.get("level") in ("info", "debug", "trace", "warning"))):
+            raise Unavailable("unexpected-terminal")
+        # Other informational events remain in the original stream.
     if not terminal:
         raise Unavailable("missing-terminal")
     if not isinstance(final, str) or not final.strip():
         raise Unavailable("missing-output")
     return session, final
+
+
+def _parse_events(path, expected_session):
+    with path.open("rb") as stream:
+        return _parse_event_stream(stream, expected_session)
 
 
 def _validate_spec(spec, context):
@@ -272,7 +384,10 @@ def _read_result(result, spec, context, name, schema):
         if not _valid(output, schema):
             raise Unavailable("invalid-output")
         if name == "plan":
-            parse_plan(output, context.config)
+            try:
+                parse_plan(output, context.config)
+            except ValueError as error:
+                return replace(result,outcome='failed',error='invalid-output',validation_error=str(error)[:500])
         elif name == "worker":
             if not output["summary"].strip():
                 raise Unavailable("invalid-output")
@@ -304,8 +419,9 @@ async def run_stage(spec: AttemptSpec, context: ContextBundle) -> AttemptResult:
             raise TimeoutError
         # The owned runner enforces the remaining deadline and retains the
         # process identity and partial logs even on an execution timeout.
-        result = await run_process(argv, spec.cwd, context.prompt, remaining, spec.artifact_dir,
-                                   env=env, cancel_event=context.cancel_event, on_spawn=context.on_spawn)
+        with preview_telemetry():
+            result = await run_process(argv, spec.cwd, context.prompt, remaining, spec.artifact_dir,
+                                       env=env, cancel_event=context.cancel_event, on_spawn=context.on_spawn)
         return _read_result(result, spec, context, name, schema)
     except Unavailable as error:
         category = str(error)

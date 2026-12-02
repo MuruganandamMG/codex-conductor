@@ -12,6 +12,23 @@ from .locks import file_lock, LockBusy
 from .privacy import private_root, managed_file
 
 
+def _recorded_worker_stopped(root, pid, creation_filetime):
+    """Legacy quarantine lacks a job name; require matching durable provenance."""
+    if not (root / 'store.db').is_file(): return False
+    import json
+    from .store import Store
+    from .contracts import ProcessIdentity
+    from .recovery import owned_job_stopped
+    try:
+        with Store(root / 'store.db')._connection() as conn:
+            identities = [json.loads(row[0]) for row in conn.execute('SELECT identity FROM workers')]
+        matches = [ProcessIdentity(**item) for item in identities
+                   if (item.get('pid'),item.get('creation_filetime')) == (pid,creation_filetime)]
+        return bool(matches) and all(owned_job_stopped(identity) for identity in matches)
+    except (OSError, ValueError, TypeError, sqlite3.Error):
+        return False
+
+
 @contextmanager
 def _db(root: Path):
     path = root / "resource-state.sqlite3"
@@ -105,18 +122,23 @@ async def acquire_model_slot(owner: str, *, root: Path, capacity: int = 2, timeo
     for index in range(capacity):
         with file_lock(_lock_path(root, "dispatch")):
             with _db(root) as conn:
-                quarantined = conn.execute("SELECT 1 FROM quarantine WHERE slot=?", (index,)).fetchone() is not None
                 gated = conn.execute("SELECT 1 FROM gate WHERE id=1").fetchone() is not None
         if gated:
             raise PermissionError("Subscription gate is closed")
-        if quarantined:
-            continue
         lease = acquire_resources((f"model-slot-{index}",), owner, root=root, timeout_s=timeout_s)
         try:
             await lease.__aenter__()
         except LockBusy:
             continue
         try:
+            # A free native lease alone does not prove descendants exited. Reap
+            # only a quarantine whose exact recorded Windows job is now empty.
+            with file_lock(_lock_path(root, 'dispatch')):
+                with _db(root) as conn:
+                    row = conn.execute('SELECT pid,creation_filetime FROM quarantine WHERE slot=?',(index,)).fetchone()
+                    if row:
+                        if not _recorded_worker_stopped(root,*row): continue
+                        conn.execute('DELETE FROM quarantine WHERE slot=?',(index,))
             if subscription_gate_reason(root=root) is not None:
                 raise PermissionError("Subscription gate is closed")
             yield index

@@ -40,6 +40,12 @@ class SkillTest(unittest.TestCase):
         completed = subprocess.run([str(python), "-B", "-m", "codex_flow", "--help"], capture_output=True, text=True)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("doctor", completed.stdout)
+        version = subprocess.run([str(python), "-B", "-m", "codex_flow", "--version"],
+                                 capture_output=True, text=True, timeout=20)
+        from codex_flow import __version__
+        self.assertEqual(version.returncode, 0, version.stderr)
+        self.assertEqual(version.stdout.strip(), f"codex-flow {__version__}")
+        self.assertFalse((self.tmp / "runtime" / "store.db").exists())
         powershell = shutil.which("pwsh") or shutil.which("powershell")
         if powershell:
             from codex_flow.store import Store
@@ -130,11 +136,13 @@ class SkillTest(unittest.TestCase):
         self.assertTrue(base.is_file())
 
     def test_external_runtime_change_blocks_upgrade_and_uninstall(self):
+        from unittest.mock import patch
         runtime = self.tmp / "external" / "python.exe"
         runtime.parent.mkdir()
         runtime.write_bytes(b"synthetic runtime identity")
-        install(self.source, self.environment, self.skill, self.launcher, dry_run=False,
-                schema_root=self.tmp / "runtime", runtime_python=runtime)
+        with patch('codex_flow.installer._validate_staged'):
+            install(self.source, self.environment, self.skill, self.launcher, dry_run=False,
+                    schema_root=self.tmp / "runtime", runtime_python=runtime)
         runtime.write_bytes(b"changed external runtime identity")
         with self.assertRaisesRegex(ValueError, "External runtime Python changed"):
             install(self.source, self.environment, self.skill, self.launcher, dry_run=False,

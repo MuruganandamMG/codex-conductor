@@ -12,9 +12,26 @@ import _support
 from codex_flow.locks import LockBusy
 from codex_flow.privacy import ensure_private_root
 from codex_flow.resources import acquire_model_slot, acquire_resources, close_subscription_gate, quarantine_model_slot, reconcile_model_slot, reopen_subscription_gate, subscription_gate_reason
+from unittest.mock import patch
 
 
 class ResourceTest(unittest.TestCase):
+    def test_quarantine_recovery_requires_positive_job_proof_and_free_lease(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / 'private'
+        ensure_private_root(root)
+        quarantine_model_slot(0,1234,5678,root=root)
+        async def scenario():
+            with patch('codex_flow.resources._recorded_worker_stopped',return_value=False):
+                with self.assertRaises(LockBusy):
+                    async with acquire_model_slot('unverified',root=root,capacity=1): pass
+            with patch('codex_flow.resources._recorded_worker_stopped',return_value=True) as proof:
+                async with acquire_model_slot('recovered',root=root,capacity=1) as slot:
+                    self.assertEqual(slot,0)
+                    proof.assert_called_once_with(root,1234,5678)
+                    with self.assertRaises(LockBusy):
+                        async with acquire_model_slot('concurrent',root=root,capacity=1): pass
+        asyncio.run(scenario())
+
     def test_exclusive_resource_and_gate_survive_reopen(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "private"
         ensure_private_root(root)

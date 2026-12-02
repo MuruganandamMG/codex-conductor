@@ -50,6 +50,23 @@ class PlannerContractTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'outside the execution policy'):
             await self.runtime.plan('run', 'Print hello.', self.config, None)
 
+    async def test_invalid_plan_gets_one_readonly_correction_with_contract_feedback(self):
+        self.runtime._invoke.side_effect=[SimpleNamespace(outcome='failed',error='invalid-output',validation_error='write_scopes contains an unsafe Windows path component'),
+                                         SimpleNamespace(outcome='completed',output=canonical_data(self.plan))]
+        self.assertEqual(await self.runtime.plan('run','Print hello.',self.config,None),self.plan)
+        self.assertEqual(self.runtime._invoke.await_count,2)
+        context=self.runtime._invoke.call_args.args[3]
+        self.assertIn('never globs',context.prompt)
+        self.assertIn('variable NAMES only',context.prompt)
+        self.assertIn('never SKILL.md paths',context.prompt)
+        self.assertIn('unsafe Windows path component',context.prompt)
+
+    async def test_invalid_plan_correction_is_bounded(self):
+        self.runtime._invoke.return_value=SimpleNamespace(outcome='failed',error='invalid-output',validation_error='bad scope')
+        with self.assertRaisesRegex(Exception,'one bounded correction'):
+            await self.runtime.plan('run','Print hello.',self.config,None)
+        self.assertEqual(self.runtime._invoke.await_count,2)
+
 
 class RuntimePythonEnvironmentTest(unittest.TestCase):
     def test_native_python_resolves_in_worker_and_check_environments_without_global_edits(self):

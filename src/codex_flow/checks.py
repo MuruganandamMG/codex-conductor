@@ -68,6 +68,8 @@ async def run_checks(checks: tuple[CheckSpec, ...], workspace, run_id: str, *,
         prepared.append((check, cwd))
     results = []
     for check, cwd in prepared:
+        from .telemetry import emit
+        emit({'type':'check','check_id':check.id,'state':'running','command':list(check.argv),'cwd':str(cwd)})
         current = await asyncio.to_thread(fingerprint_fn, workspace)
         filtered = check_environment(dict(env), check.environment)
         env_hash = hashlib.sha256(json.dumps(filtered, sort_keys=True,
@@ -79,11 +81,13 @@ async def run_checks(checks: tuple[CheckSpec, ...], workspace, run_id: str, *,
             results.append(CheckEvidence(**common, status='interrupted', exit_code=None,
                                          stdout_path=None, stderr_path=None,
                                          error='non-replay-safe-check-needs-inspection'))
+            emit({'type':'check','check_id':check.id,'state':'interrupted'})
             continue
         executable = shutil.which(check.argv[0], path={k.upper(): v for k, v in filtered.items()}.get('PATH', ''))
         if executable is None:
             results.append(CheckEvidence(**common, status='unavailable', exit_code=None,
                                          stdout_path=None, stderr_path=None, error='executable-unavailable'))
+            emit({'type':'check','check_id':check.id,'state':'unavailable'})
             continue
         async with AsyncExitStack() as stack:
             if check.resources:
@@ -111,6 +115,7 @@ async def run_checks(checks: tuple[CheckSpec, ...], workspace, run_id: str, *,
             results.append(CheckEvidence(**common, status=status, exit_code=attempt.exit_code,
                 stdout_path=attempt.stdout_path, stderr_path=attempt.stderr_path, error=attempt.error,
                 artifact_hashes=tuple(hashes), started_at=started, duration_seconds=elapsed))
+            emit({'type':'check','check_id':check.id,'state':status})
     return results
 
 

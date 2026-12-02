@@ -200,7 +200,7 @@ def reconcile_run(run_id: str, *, store: Store | None = None, runtime_root: Path
 async def execute_attempt(run_id: str, task_id: str, spec: AttemptSpec, context: ContextBundle, *,
                           store: Store, runtime_root: Path, runner=run_stage,
                           repair: bool = False, parallel_verified: bool = False,
-                          _preapproval: bool = False) -> Any:
+                          _preapproval: bool = False, _defer_invalid_plan: bool = False) -> Any:
     """Charge the immutable invocation before host admission or process launch."""
     run = store.read_run(run_id)
     if context.config != run.config:
@@ -254,10 +254,12 @@ async def execute_attempt(run_id: str, task_id: str, spec: AttemptSpec, context:
     run = store.read_run(run_id)
     run = store.transition(run_id, run.version, {"type": "attempt_finished", "task_id": task_id,
                                                   "attempt_id": spec.attempt_id, "outcome": result.outcome,
-                                                  "error": result.error, "session_id": result.session_id})
+                                                  "error": result.error, "session_id": result.session_id,
+                                                  **({'validation_error':result.validation_error} if getattr(result,'validation_error',None) else {})})
     if result.error in ("quota-exhausted", "rate-limited"):
         close_subscription_gate(result.error, root=runtime_root)
-    elif result.outcome != "completed" and not (spec.compatibility_probe and
+    elif result.outcome != "completed" and not (_defer_invalid_plan and _preapproval
+        and spec.selection.role == 'planning' and not spec.compatibility_probe and result.error == 'invalid-output') and not (spec.compatibility_probe and
                                                  result.error in ("unsupported-model", "model-rerouted")) and not (
         result.outcome == "cancelled" and any(request.action == "cancel" and request.applied_at is None
                                               for request in store.list_control_requests(run_id))):
@@ -270,10 +272,10 @@ async def execute_attempt(run_id: str, task_id: str, spec: AttemptSpec, context:
 
 async def execute_planning_attempt(run_id: str, task_id: str, spec: AttemptSpec, context: ContextBundle, *,
                                    store: Store, runtime_root: Path, runner=run_stage,
-                                   repair: bool = False) -> Any:
+                                   repair: bool = False, defer_invalid_plan: bool = False) -> Any:
     return await execute_attempt(run_id, task_id, spec, context, store=store,
                                  runtime_root=runtime_root, runner=runner, repair=repair,
-                                 _preapproval=True)
+                                 _preapproval=True, _defer_invalid_plan=defer_invalid_plan)
 
 
 async def verify_and_integrate(run_id: str, task_id: str, worker: Any, result_commit: str, *,

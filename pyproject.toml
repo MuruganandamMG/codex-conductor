@@ -4,16 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codex-flow"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Local Codex orchestration"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["textual==8.2.8"]
 
 [project.scripts]
 codex-flow = "codex_flow.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "codex_flow.__version__"}
 
 [tool.setuptools.package-data]
 codex_flow = ["schemas/*.json"]

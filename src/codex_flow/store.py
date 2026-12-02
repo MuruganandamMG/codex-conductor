@@ -111,7 +111,10 @@ class Store:
                 raise ValueError('Configuration revision is immutable')
             conn.execute('INSERT OR IGNORE INTO config_revisions VALUES (?,?)', (config.revision_hash, encoded))
             conn.execute('INSERT INTO runs VALUES (?,?,?,?,?,?,?,?)', (run_id, config.revision_hash, request_ref, 0, 0, 0, now, now))
-        return self.read_run(run_id)
+        result = self.read_run(run_id)
+        from .telemetry import emit
+        emit({'type': 'run', 'run': result})
+        return result
 
     def _read(self, conn, run_id):
         row = conn.execute('SELECT runs.*,config FROM runs JOIN config_revisions USING(revision) WHERE run_id=?', (_uuid(run_id),)).fetchone()
@@ -123,6 +126,13 @@ class Store:
         with self._connection() as conn:
             return self._read(conn, run_id)
 
+    def list_attempts(self, run_id):
+        """Read immutable attempt locations for a live, read-only inspector."""
+        with self._connection() as conn:
+            self._read(conn, run_id)
+            return [dict(task_id=row['task_id'], spec=json.loads(row['spec'])) for row in
+                    conn.execute('SELECT task_id,spec FROM attempts WHERE run_id=? ORDER BY rowid', (_uuid(run_id),))]
+
     def transition(self, run_id, expected_version, event):
         if not isinstance(event, dict) or not isinstance(event.get('type'), str) or not event['type']:
             raise ValueError('Transition requires an event type')
@@ -132,6 +142,8 @@ class Store:
                 raise VersionConflict(run_id)
             conn.execute('INSERT INTO events VALUES (?,?,?)', (run_id, expected_version+1, payload))
             result = self._read(conn, run_id)
+        from .telemetry import emit
+        emit({'type': 'run', 'run': result})
         return result
 
     def reserve_attempt(self, run_id, task_id, spec, *, repair=None):

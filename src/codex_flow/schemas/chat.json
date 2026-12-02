@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "answer",
+        "change",
+        "clarify"
+      ]
+    },
+    "message": {
+      "type": "string"
+    },
+    "request": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "intent",
+    "message",
+    "request"
+  ],
+  "additionalProperties": false
+}

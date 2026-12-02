@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from . import __version__
 from .capabilities import probe_environment
 from .config import load_config
 from .contracts import canonical_data, parse_plan
@@ -24,7 +25,13 @@ class _Parser(argparse.ArgumentParser):
 def _parser():
     parser = _Parser(prog="codex-flow", description="Local Codex orchestration with exact plan approval.")
     parser.add_argument("--runtime-root", type=Path, help="private state root (default: ~/.codex-flow/state)")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command")
+    for command in ("shell", "chat"):
+        child = commands.add_parser(command)
+        child.add_argument("--repo", type=Path, default=Path.cwd())
+        if command == "chat":
+            child.add_argument("--resume", metavar="SESSION_ID")
     for command in ("config", "doctor", "start", "run"):
         child = commands.add_parser(command)
         child.add_argument("--repo", type=Path, default=Path.cwd())
@@ -83,7 +90,7 @@ def _summary(run):
     return result
 
 
-def _prepare_repository(path):
+def _prepare_repository(path, *, announce=True):
     from .workspace import _git, _safe_path
     repo = _safe_path(path)
     if not repo.is_dir():
@@ -93,7 +100,7 @@ def _prepare_repository(path):
         if 'not a git repository' not in result.stderr.decode('utf-8', 'replace'):
             raise InvocationError('Cannot access project Git metadata')
         _git(repo, 'init')
-        print('Initialized Git repository: ' + str(repo), file=sys.stderr)
+        if announce: print('Initialized Git repository: ' + str(repo), file=sys.stderr)
     return repo
 
 
@@ -149,11 +156,22 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
     parser = _parser()
     try:
         args = parser.parse_args(argv)
-        if args.command is None:
+        worker = os.environ.get("CODEX_FLOW_WORKER") or os.environ.get("CODEX_FLOW_WORKER_RUN_ID")
+        interactive = args.command in (None, "shell", "chat") and sys.stdin.isatty() and sys.stdout.isatty()
+        if args.command is None and (worker or not interactive):
             parser.print_help()
             return 0
-        if (os.environ.get("CODEX_FLOW_WORKER") or os.environ.get("CODEX_FLOW_WORKER_RUN_ID")) and (args.command not in ("doctor", "config") or (args.command == "doctor" and args.live)):
+        if worker and (args.command not in ("doctor", "config") or (args.command == "doctor" and args.live)):
             raise InvocationError("Workers cannot administer controller runs")
+        if args.command in (None, "shell", "chat"):
+            if not interactive:
+                raise InvocationError("This command requires an interactive terminal")
+            from .shell import run_shell
+            repo = getattr(args, "repo", Path.cwd())
+            selected_root = args.runtime_root or runtime_root
+            return run_shell(repo, runtime_root=selected_root, store=store, workspace_manager=workspace_manager,
+                             planner=planner, dispatch=dispatch, attempt_factory=attempt_factory, runtime=runtime,
+                             resume=getattr(args, 'resume', None))
         if hasattr(args, "run_id") and str(UUID(args.run_id)) != args.run_id:
             raise InvocationError("Use an explicit canonical run UUID")
         if args.command == "run" and (not args.prompt.strip() or len(args.prompt.encode('utf-8')) > 1024 * 1024):

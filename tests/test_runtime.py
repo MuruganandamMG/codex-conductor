@@ -77,6 +77,35 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.run_id=run.run_id
         return runtime,run
 
+    async def test_invalid_planning_correction_is_charged_and_stays_before_approval(self):
+        failures=1
+        async def runner(spec,context):
+            nonlocal failures
+            if spec.selection.role=='planning' and not spec.compatibility_probe and failures:
+                failures-=1
+                return AttemptResult(spec.attempt_id,0,'failed','invalid-output',validation_error='write_scopes must be literal paths')
+            return await self.runner(spec,context)
+        runtime=create_runtime(self.store,self.root,workspace_manager=self.manager,runner=runner,reporter=self.reporter)
+        run=await start_run(self.repo,'Update file.txt',self.config,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(run),'awaiting_approval')
+        self.assertEqual(run.model_calls,3)  # compatibility, rejected plan, correction
+        self.assertEqual(run.repair_calls,0)
+        finished=[e for e in run.events if e.get('type')=='attempt_finished']
+        self.assertEqual(finished[1]['validation_error'],'write_scopes must be literal paths')
+        self.assertFalse(any(e.get('type') in ('approved','needs_attention') for e in run.events))
+        self.assertEqual((self.repo/'file.txt').read_text(),'original\n')
+
+    async def test_invalid_planning_correction_exhaustion_stops_without_approval(self):
+        async def runner(spec,context):
+            if spec.selection.role=='planning' and not spec.compatibility_probe:
+                return AttemptResult(spec.attempt_id,0,'failed','invalid-output',validation_error='bad scope')
+            return await self.runner(spec,context)
+        runtime=create_runtime(self.store,self.root,workspace_manager=self.manager,runner=runner,reporter=self.reporter)
+        run=await start_run(self.repo,'Update file.txt',self.config,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(run),'needs_attention')
+        self.assertEqual(run.model_calls,3)
+        self.assertFalse(any(e.get('type')=='approved' for e in run.events))
+
     async def test_actual_bridge_plans_approves_checks_reviews_integrates_and_finishes(self):
         original=git(self.repo,'status','--porcelain=v1','-z')
         runtime,run=await self.start()

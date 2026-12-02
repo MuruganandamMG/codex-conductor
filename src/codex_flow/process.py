@@ -1,5 +1,6 @@
 """Owned native children with explicit environments and bounded binary stream capture."""
 import asyncio
+import codecs
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
@@ -11,11 +12,13 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
+from . import telemetry
 from .contracts import AttemptResult
 
 
 MAX_STREAM_BYTES = 32 * 1024 * 1024
 _CHUNK = 65536
+_OUTPUT_CHUNK = 8192
 _CHECK_BASE = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TMP", "TEMP"}
 
 
@@ -80,17 +83,35 @@ def _spawn(argv, cwd, env):
     return OwnedProcess([str(executable.resolve()), *argv[1:]], cwd, env)
 
 
-def _drain(source, sink, limit):
+def _emit_text(observer, stream_name, text):
+    if not text or observer is None or stream_name is None:
+        return
+    for index in range(0, len(text), _OUTPUT_CHUNK):
+        try:
+            observer({"type": "output", "stream": stream_name, "text": text[index:index + _OUTPUT_CHUNK]})
+        except Exception:
+            pass
+
+
+def _drain(source, sink, limit, *, stream_name=None, observer=None):
     count = 0
+    decoder = codecs.getincrementaldecoder("utf-8")("replace") if (observer is not None and stream_name is not None) else None
     while data := source.read(_CHUNK):
         available = limit - count
+        accepted = data[:available]
         try:
-            _write_all(sink, data[:available])
+            _write_all(sink, accepted)
         except OSError:
             raise _ArtifactIO from None
+        if decoder is not None and accepted:
+            _emit_text(observer, stream_name, decoder.decode(accepted, final=False))
         if len(data) > available:
+            if decoder is not None:
+                _emit_text(observer, stream_name, decoder.decode(b"", final=True))
             raise _LogLimit
         count += len(data)
+    if decoder is not None:
+        _emit_text(observer, stream_name, decoder.decode(b"", final=True))
     try:
         sink.flush()
     except OSError:
@@ -116,7 +137,7 @@ def _send(stream, data):
 
 
 async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
-                   stdout, stderr, limit, exchange=None, on_spawn=None):
+                   stdout, stderr, limit, exchange=None, on_spawn=None, observe=True):
     attempt_id = str(uuid4())
     if type(timeout_s) not in (int, float) or not 0 < timeout_s < math.inf:
         return AttemptResult(attempt_id, None, "failed", "invalid-timeout")
@@ -130,6 +151,7 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
         return AttemptResult(attempt_id, None, "failed", "spawn-failed")
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
+    observer = telemetry.capture() if observe else None
     # Keep an independent termination worker available even when all three
     # pipe operations are blocked or the caller's executor is saturated.
     workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="codex-flow-io")
@@ -145,9 +167,11 @@ async def _execute(argv, cwd, stdin_bytes, timeout_s, *, env, cancel_event,
             except Exception:
                 error = "spawn-record-failed"
         if error is None:
-            io_tasks.append(loop.run_in_executor(workers, _drain, child.stderr, stderr, limit))
+            io_tasks.append(loop.run_in_executor(
+                workers, lambda: _drain(child.stderr, stderr, limit, stream_name="stderr", observer=observer)))
             if exchange is None:
-                io_tasks.append(loop.run_in_executor(workers, _drain, child.stdout, stdout, limit))
+                io_tasks.append(loop.run_in_executor(
+                    workers, lambda: _drain(child.stdout, stdout, limit, stream_name="stdout", observer=observer)))
                 io_tasks.append(loop.run_in_executor(workers, _send, child.stdin, stdin_bytes))
             else:
                 io_tasks.append(loop.run_in_executor(workers, exchange, child.stdin, child.stdout))
@@ -213,11 +237,13 @@ async def run_process(argv: list[str], cwd: Path, stdin_text: str | None, timeou
         return replace(result, stdout_path=stdout_path, stderr_path=stderr_path)
 
 
-async def private_capture(argv, cwd, timeout_s, *, env, cancel_event=None, exchange=None):
+async def private_capture(argv, cwd, timeout_s, *, env, stdin_text: str | None = None,
+                          cancel_event=None, exchange=None, observe=False):
     """Bounded memory only for login and protocol metadata; never persist these streams."""
+    data = stdin_text.encode("utf-8") if stdin_text is not None else b""
     with io.BytesIO() as stdout, io.BytesIO() as stderr:
-        result = await _execute(argv, cwd, b"", timeout_s, env=env, cancel_event=cancel_event,
-                                stdout=stdout, stderr=stderr, limit=1024 * 1024, exchange=exchange)
+        result = await _execute(argv, cwd, data, timeout_s, env=env, cancel_event=cancel_event,
+                                stdout=stdout, stderr=stderr, limit=1024 * 1024, exchange=exchange, observe=observe)
         return result, stdout.getvalue(), stderr.getvalue()
 
 

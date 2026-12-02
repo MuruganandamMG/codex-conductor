@@ -92,12 +92,27 @@ class Runtime:
                            min(config.budget.model_timeout_seconds,120) if probe else config.budget.model_timeout_seconds,
                            required_tools=tuple(tools),compatibility_probe=probe)
 
-    async def _invoke(self,run_id,task_id,spec,context,*,repair=False):
+    async def _invoke(self,run_id,task_id,spec,context,*,repair=False,defer_invalid_plan=False):
+        from .telemetry import scope, emit
+        stage=spec.selection.role
+        with scope(run_id=run_id,task_id=task_id,attempt_id=spec.attempt_id,stage=stage):
+            emit({'type':'stage','state':'running','cwd':str(spec.cwd),
+                  'message':'Compatibility probe' if spec.compatibility_probe else stage.capitalize()})
+            try:
+                result=await self._invoke_scoped(run_id,task_id,spec,context,repair=repair,defer_invalid_plan=defer_invalid_plan)
+            except BaseException:
+                emit({'type':'stage','state':'failed','message':'Attempt interrupted; inspect run state'})
+                raise
+            emit({'type':'stage','state':result.outcome,'message':result.error or 'Validated result received'})
+            return result
+
+    async def _invoke_scoped(self,run_id,task_id,spec,context,*,repair=False,defer_invalid_plan=False):
         from .controller import execute_attempt, execute_planning_attempt, apply_control_requests
         cancellation=asyncio.Event()
         context=replace(context,cancel_event=cancellation)
         helper=execute_attempt if run_state(self.store.read_run(run_id))=='running' else execute_planning_attempt
         options={'parallel_verified':run_id in self._parallel_runs} if helper is execute_attempt else {}
+        if helper is execute_planning_attempt: options['defer_invalid_plan']=defer_invalid_plan
         result=await helper(run_id,task_id,spec,context,store=self.store,runtime_root=self.root,
                             runner=self.runner,repair=repair,**options)
         for name,path in (('stdout',result.stdout_path),('stderr',result.stderr_path)):
@@ -185,7 +200,14 @@ class Runtime:
                 'controller provisions isolated owned worker workspaces; implementation and repair run with '+
                 'workspace-write access within declared write_scopes. Review is read-only; the controller runs approved checks. '+
                 'Do not add requirements or tasks for framework planning, review, workspace provisioning, or permission changes. '+
-                'Use manual criteria only when the user explicitly requires human acceptance; otherwise define reproducible automatic checks.\n')
+                'Use manual criteria only when the user explicitly requires human acceptance; otherwise define reproducible automatic checks.\n'
+                'Contract rules beyond the JSON schema:\n'
+                '- write_scopes are literal repository-relative files or directory paths, never globs. Use assets/kit, not assets/kit/**. No absolute paths, .. or wildcards.\n'
+                '- skills are logical directory names, never SKILL.md paths. For ~/.codex/skills/taste-skill/SKILL.md use taste-skill.\n'
+                '- checks[].environment contains variable NAMES only, never NAME=value assignments. Values must already be provisioned in the approved check environment.\n'
+                '- Every task check must cover only that task\'s criterion_ids; every automatic criterion needs an approved check.\n'
+                '- Task checks run immediately after that task, before later dependent tasks. A check must not depend on a harness or file created by a future task; provide it in the same task or an earlier prerequisite.\n'
+                f'- Check timeouts must be at most {config.budget.check_timeout_seconds} seconds; declare no more than {config.budget.max_executable_tasks} executable tasks.\n')
         if self.controller_python is not None:
             capabilities+=('Controller Python executable (absolute native path, usable for check argv[0]): '+
                     str(self.controller_python)+'\nIts parent is prepended to this run\'s worker and check PATH. '+
@@ -196,11 +218,17 @@ class Runtime:
                 'interface contracts, skills and tools. Do not invent successful evidence. High-risk tasks require configured strong pools.\n'+
                 capabilities+'\n'.join(guidance)+'\nRequired plan output schema:\n'+schema)
         if len(prompt)>60000: raise RuntimeUnavailable('Planning context exceeds bound')
-        result=await self._invoke(run_id,'planning',spec,ContextBundle(prompt,config,self.env))
-        if result.outcome!='completed' or result.output is None: raise RuntimeUnavailable(result.error or 'Planning failed')
-        if run_state(self.store.read_run(run_id)) in ('paused','cancelled','cancelling'):
-            raise RuntimeUnavailable('Planning interrupted by user control')
-        return parse_plan(result.output,config)
+        feedback=''
+        for index in range(2):
+            if index: spec=self._spec(selection,report,baseline,config,tools=('shell',) if 'shell' in config.policy.allowed_tools else ())
+            result=await self._invoke(run_id,'planning',spec,ContextBundle(prompt+feedback,config,self.env),defer_invalid_plan=True)
+            if run_state(self.store.read_run(run_id)) in ('paused','cancelled','cancelling'):
+                raise RuntimeUnavailable('Planning interrupted by user control')
+            if result.outcome=='completed' and result.output is not None:
+                return parse_plan(result.output,config)
+            if result.error!='invalid-output': raise RuntimeUnavailable(result.error or 'Planning failed')
+            feedback='\nYour prior response was rejected: '+(getattr(result,'validation_error',None) or 'Output did not match the required schema/contract')+'\nReturn a fresh complete corrected plan, following every contract rule above. Do not edit files.'
+        raise RuntimeUnavailable('invalid-output: planner failed contract validation after one bounded correction attempt')
 
     def _skills(self,task,source):
         selected={}
@@ -221,6 +249,19 @@ class Runtime:
         return replace(bundle,prompt=prompt)
 
     async def _checks(self,run_id,workspace,plan,*,task=None,phase='task'):
+        from .telemetry import scope, emit
+        with scope(run_id=run_id,task_id=task.id if task else 'final-integration',stage='checks',phase=phase):
+            emit({'type':'stage','state':'running','cwd':str(workspace.root),'message':'Running approved checks'})
+            try:
+                result=await self._checks_scoped(run_id,workspace,plan,task=task,phase=phase)
+            except BaseException:
+                emit({'type':'stage','state':'failed','message':'Checks interrupted; inspect run state'})
+                raise
+            emit({'type':'stage','state':'completed' if result[0] else 'failed',
+                  'message':'Checks verified' if result[0] else 'Checks require attention'})
+            return result
+
+    async def _checks_scoped(self,run_id,workspace,plan,*,task=None,phase='task'):
         artifact_root=self.root/'check-artifacts'
         ensure_private_root(artifact_root)
         checks=plan.checks if task is None else tuple(check for check in plan.checks if check.id in task.check_ids)
