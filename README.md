@@ -36,6 +36,10 @@ Installed Codex capabilities, account usage, desktop sessions, and external tool
 
 ## Quick start
 
+Run `codex-flow` in an interactive PowerShell terminal to open the `flow>` prompt. Use `/chat` to open read-only native Codex chat, or type a question to start chat with that text. The initial question is passed as a process argument when typed at `flow>`. For sensitive questions, open `/chat` first and type directly into Codex. Exit Codex to return to Flow.
+
+Use `/project "D:\My Project"` to switch folders, `/run Add regression tests` to plan a managed project change, and `/help` to see the commands. `/chat` opens native Codex before you type; `/chat --resume SESSION_ID` resumes a specific saved session. `/exit` closes Flow. Other CLI commands, such as `/doctor` and `/status RUN_UUID --json`, are available at the prompt too. Native chat requires the supported Windows Codex executable and a local configuration that passes the read-only checks. When input or output is redirected, bare `codex-flow` prints help.
+
 `run` initializes Git automatically when the selected folder is not yet a repository. Existing files are preserved; no separate `git init` command is needed.
 
 After global installation, run one command from any PowerShell terminal:
@@ -83,7 +87,10 @@ For offline or controller use, `start --plan-file FILE` accepts validated plan J
 
 | Command | Purpose |
 | --- | --- |
+| `shell [--repo REPO]` | Open the interactive `flow>` prompt |
+| `chat [--repo REPO] [--resume SESSION_ID]` | Open verified native Codex chat in read-only mode |
 | `run "REQUEST" [--repo REPO]` | Plan, confirm, execute and export results in one command |
+| `--version` | Print the installed CLI version |
 | `doctor --repo REPO` | Read-only local capability discovery |
 | `doctor --repo REPO --live` | Request bounded live capability probes; may consume account usage |
 | `config --repo REPO` | Show effective settings and where they came from |
