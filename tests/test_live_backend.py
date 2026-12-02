@@ -20,6 +20,40 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self): asyncio.get_running_loop().slow_callback_duration = 10
 
+    async def test_typed_approval_rejects_stale_run_and_hash(self):
+        backend=self.backend(planner=AsyncMock(return_value=self.plan))
+        with patch('codex_flow.config.load_config',return_value=self.config),bind_sink(backend.publish):
+            await backend.handle('/run update file')
+            with self.assertRaisesRegex(ValueError,'selected run changed'):
+                await backend.handle_action('approve',run_id='old-run',plan_hash='old-hash')
+            with self.assertRaises(Exception):
+                await backend.handle_action('approve',run_id=backend.run_id,plan_hash='old-hash')
+        self.assertIsNone(latest_event(self.store.read_run(backend.run_id),'approved'))
+
+    async def test_project_selection_uses_literal_path_and_saved_run_choices(self):
+        backend=self.backend()
+        run=self.store.create_run(self.config,'inspect')
+        await backend.handle_action('runs')
+        options=next(e for e in backend.drain() if e['type']=='ui_options')
+        self.assertEqual(options['items'][0]['id'],run.run_id)
+        child=self.tmp/'Unicode café %PATH%'
+        child.mkdir()
+        await backend.handle_action('project',path=str(child))
+        self.assertEqual(backend.repo,child)
+
+    async def test_typed_manual_decision_uses_displayed_candidate(self):
+        backend=self.backend(planner=AsyncMock(return_value=self.plan))
+        with patch('codex_flow.config.load_config',return_value=self.config),bind_sink(backend.publish):
+            await backend.handle('/run update file')
+            await backend.handle_action('decisions',run_id=backend.run_id)
+            options=next(e for e in backend.drain() if e['type']=='ui_options')
+            item=options['items'][0]
+            with self.assertRaisesRegex(ValueError,'stale'):
+                await backend.handle_action('decision',run_id=backend.run_id,kind='accept',identity=item['id'],candidate='old',evidence='Observed the result')
+            await backend.handle_action('decision',run_id=backend.run_id,kind='accept',identity=item['id'],candidate=item['candidate'],evidence='Observed café %PATH% $value by hand')
+        event=latest_event(self.store.read_run(backend.run_id),'manual_acceptance')
+        self.assertEqual(event['candidate_fingerprint'],item['candidate'])
+
     async def test_resume_retries_slot_blocked_planning_without_approving(self):
         from codex_flow.locks import LockBusy
         planner = AsyncMock(side_effect=[LockBusy('All model process slots are occupied'),self.plan])
@@ -169,10 +203,10 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
             run = fixture.store.read_run(backend.run_id)
             fixture.run_id = run.run_id
             self.assertEqual(run_state(run),'awaiting_approval')
-            await backend.handle('/approve '+latest_event(run,'plan_ready')['approval_hash'])
+            await backend.handle_action('approve',run_id=run.run_id,plan_hash=latest_event(run,'plan_ready')['approval_hash'])
             self.assertEqual(run_state(fixture.store.read_run(run.run_id)),'completed')
-            await backend.handle('/diff')
-            await backend.handle('/report')
+            await backend.handle_action('diff',run_id=run.run_id)
+            await backend.handle_action('report',run_id=run.run_id)
         events = backend.drain(10000)
         stages = {event.get('stage') for event in events if event['type']=='stage'}
         self.assertTrue({'planning','implementation','checks','review'} <= stages)

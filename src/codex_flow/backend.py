@@ -56,7 +56,7 @@ class FlowBackend:
                 self.run_id, self._seen_version = run.run_id, run.version
                 self._critical.put(event)
             return
-        if event.get('run_id') and self.run_id and event['run_id'] != self.run_id: return
+        if event.get('run_id') and event['run_id'] != self.run_id: return
         if event.get('type') in ('output', 'activity'):
             try: self._stream.put_nowait(event)
             except Full: pass  # Only the bounded preview may be dropped; capture remains authoritative.
@@ -122,7 +122,8 @@ class FlowBackend:
         for item in self.store.list_attempts(run.run_id):
             spec = item['spec']
             identity = spec['attempt_id']
-            tags = dict(run_id=run.run_id,task_id=item['task_id'],attempt_id=identity,stage=spec['selection']['role'])
+            tags = dict(run_id=run.run_id,task_id=item['task_id'],attempt_id=identity,stage=spec['selection']['role'],
+                        provider='codex',agent_id=identity,parent_agent_id='controller')
             state = terminal.get(identity,{}).get('outcome','running')
             if self._attempt_status.get(identity) != state:
                 self._attempt_status[identity] = state
@@ -183,7 +184,8 @@ class FlowBackend:
         self.start()
         with self._pending_lock:
             if self._closing: raise ValueError('Terminal is closing')
-            if self._pending >= 4 and line.strip() not in ('/pause','/cancel'):
+            control = (line.get('action') in ('pause','cancel') if isinstance(line,dict) else line.strip() in ('/pause','/cancel'))
+            if self._pending >= 4 and not control:
                 raise ValueError('Four requests are pending. Wait or use cancel.')
             self._pending += 1
         return asyncio.run_coroutine_threadsafe(self._guarded(line), self._loop)
@@ -193,7 +195,8 @@ class FlowBackend:
         self._jobs.add(task)
         try:
             with telemetry.bind_sink(self.publish):
-                await self.handle(line)
+                if isinstance(line,dict): await self.handle_action(**line)
+                else: await self.handle(line)
         except Exception as error:
             from .capabilities import Unavailable
             self.publish({'type':'error','message':f'{type(error).__name__}: {str(error)[:2000]}',
@@ -203,6 +206,92 @@ class FlowBackend:
         finally:
             self._jobs.discard(task)
             with self._pending_lock: self._pending -= 1
+
+    def submit_action(self,action,**values):
+        return self.submit(dict(action=action,**values))
+
+    async def handle_action(self,action,run_id=None,**values):
+        """Typed UI requests bind human decisions to their displayed run/candidate."""
+        from . import controller
+        if action == 'project':
+            if self._busy or self._chat_cancellations: raise ValueError('Finish or cancel current work before changing projects.')
+            if self.run_id and (run_state(self._run()) not in ('completed','cancelled','failed','needs_attention') or self.store.list_workers(self.run_id)):
+                raise ValueError('The current run still needs to be resolved before switching projects.')
+            path=Path(values['path']).expanduser()
+            path=(self.repo/path).resolve()
+            if not path.is_dir(): raise ValueError('Choose an existing project folder.')
+            with self._state_lock:
+                self.repo,self.run_id,self._seen_version=path,None,None
+                self._attempt_status.clear(); self._log_offsets.clear()
+            self.history,self._clarifying=[],[]
+            self.publish({'type':'project','path':str(path)})
+            return
+        if action == 'runs':
+            self._storage()
+            items=[]
+            with self.store._connection() as conn:
+                for row in conn.execute('SELECT run_id,config FROM runs JOIN config_revisions USING(revision) ORDER BY updated_at DESC'):
+                    if Path(json.loads(row['config'])['repo']).resolve()!=self.repo: continue
+                    run=self.store._read(conn,row['run_id'])
+                    items.append({'id':run.run_id,'label':f'{run_state(run)} · {run.run_id}'})
+                    if len(items)==50:break
+            self.publish({'type':'ui_options','action':'attach','items':items})
+            return
+        if action == 'attach':
+            # UUID parser is the same canonical guard used by the CLI.
+            return await self.handle('/attach '+str(UUID(run_id)))
+        run=self._run()
+        if run_id != run.run_id: raise ValueError('The selected run changed. Review the current run before continuing.')
+        if action in ('pause','cancel','resume','diff','report','plan'):
+            return await self.handle('/'+action)
+        if action == 'approve':
+            if self._busy: raise ValueError('Wait for planning to finish.')
+            controller.approve_run(run.run_id,values['plan_hash'],store=self.store)
+            return await self._advance()
+        if action == 'revise':
+            if self._busy: raise ValueError('Pause before changing the run configuration.')
+            revised=controller.revise_run(run.run_id,self.repo/Path(values['path']),store=self.store)
+            self.publish({'type':'run','run':revised})
+            return
+        if action == 'decisions':
+            if self._busy: raise ValueError('Wait for a stopped decision boundary.')
+            from .cli import _decision_workspace
+            plan=latest_event(run,'plan_ready') or {}
+            if not plan: raise ValueError('No validated plan exists. Use Retry planning for a planning failure.')
+            items=[]
+            for criterion in plan['plan']['criteria']:
+                if not criterion.get('manual'): continue
+                task=next((t for t in plan['plan']['tasks'] if criterion['id'] in t['criterion_ids']),None)
+                workspace=_decision_workspace(run,self.manager,task_id=task['id'] if task else None)
+                candidate=self.manager.fingerprint(workspace)
+                if any(e.get('type')=='manual_acceptance' and e.get('criterion_id')==criterion['id'] and e.get('candidate_fingerprint')==candidate for e in run.events): continue
+                items.append({'id':criterion['id'],'kind':'accept','candidate':candidate,
+                              'label':criterion['description']})
+            review=latest_event(run,'review_recorded') or {}
+            for finding in review.get('findings',[]):
+                if any(e.get('type')=='finding_waived' and e.get('finding_id')==finding['id'] and e.get('candidate_fingerprint')==review['candidate_fingerprint'] for e in run.events): continue
+                items.append({'id':finding['id'],'kind':'waive','candidate':review['candidate_fingerprint'],
+                              'label':f"{finding['severity']} · {finding['reason']}"})
+            self.publish({'type':'ui_options','action':'decision','run_id':run.run_id,'items':items})
+            return
+        if action == 'decision':
+            if self._busy: raise ValueError('Human evidence requires a stopped decision boundary.')
+            evidence=values['evidence'].strip()
+            if not evidence or len(evidence.encode('utf-8'))>1024*1024: raise ValueError('Enter nonempty evidence or a reason, up to 1 MiB.')
+            from .cli import _human_accept,_decision_workspace
+            if values['kind']=='accept':
+                _human_accept(run.run_id,values['identity'],values['candidate'],evidence,store=self.store,manager=self.manager)
+            elif values['kind']=='waive':
+                from .review import waive_finding
+                review=latest_event(run,'review_recorded') or {}
+                workspace=_decision_workspace(run,self.manager,task_id=review.get('task_id'))
+                waive_finding(run.run_id,values['identity'],values['candidate'],evidence,store=self.store,
+                              current_fingerprint=self.manager.fingerprint(workspace))
+            else: raise ValueError('Unknown decision type.')
+            self.publish({'type':'run','run':self._run()})
+            self.publish({'type':'notice','message':'Decision recorded. Choose Resume to revalidate the candidate.'})
+            return
+        raise ValueError('Unknown UI action.')
 
     def _storage(self):
         from .controller import _store
@@ -268,7 +357,8 @@ class FlowBackend:
         cancellation = asyncio.Event()
         self._chat_cancellations.add(cancellation)
         identity = str(uuid4())
-        with telemetry.scope(stage='conversation',task_id='request',attempt_id=identity):
+        with telemetry.scope(stage='conversation',task_id='request',attempt_id=identity,
+                             provider='codex',agent_id=identity,parent_agent_id='controller'):
             telemetry.emit({'type':'stage','state':'running','message':'Read-only project inspection'})
             try:
                 answer = await (self.ask or default_ask)(self.repo, line, history=tuple(self.history), cancel_event=cancellation)

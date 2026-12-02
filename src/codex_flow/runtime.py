@@ -95,7 +95,8 @@ class Runtime:
     async def _invoke(self,run_id,task_id,spec,context,*,repair=False,defer_invalid_plan=False):
         from .telemetry import scope, emit
         stage=spec.selection.role
-        with scope(run_id=run_id,task_id=task_id,attempt_id=spec.attempt_id,stage=stage):
+        with scope(run_id=run_id,task_id=task_id,attempt_id=spec.attempt_id,stage=stage,
+                   provider='codex',agent_id=spec.attempt_id,parent_agent_id='controller'):
             emit({'type':'stage','state':'running','cwd':str(spec.cwd),
                   'message':'Compatibility probe' if spec.compatibility_probe else stage.capitalize()})
             try:

@@ -60,6 +60,7 @@ class StubBackend:
         events,self.events = self.events,[]
         return events
     def submit(self,line): self.inputs.append(line)
+    def submit_action(self,action,**values): self.inputs.append(dict(action=action,**values))
     def close(self):
         result = Future()
         result.set_result(None)
@@ -67,6 +68,76 @@ class StubBackend:
 
 
 class UITest(unittest.IsolatedAsyncioTestCase):
+    async def test_default_stages_and_click_approval_preserve_draft(self):
+        from codex_flow.tui import FlowApp,HistoryInput
+        from codex_flow.ui_dialogs import PlanDialog
+        backend=StubBackend(); app=FlowApp(backend)
+        async with app.run_test(size=(150,50)) as pilot:
+            await pilot.pause(.2)
+            self.assertTrue({'planning','implementation','checks','repair','review','integration'} <= {c.stage for c in app.live.cards.values()})
+            app._ui(HistoryInput).value='unfinished draft'
+            backend.events.append({'type':'run','run':SimpleNamespace(run_id='selected-run',version=2,events=(
+                {'type':'plan_ready','approval_hash':'displayed-hash','plan':{'tasks':[{'id':'edit','description':'Edit one file','write_scopes':['file.txt']}]}},))})
+            await pilot.pause(.2)
+            self.assertFalse(app.zoomed)
+            await pilot.click('#ui-approve')
+            await pilot.pause(.2)
+            self.assertIsInstance(app.screen,PlanDialog)
+            self.assertEqual(backend.inputs,[])
+            self.assertTrue(await pilot.click('#confirm-plan'))
+            await pilot.pause(.2)
+            self.assertEqual(backend.inputs,[{'action':'approve','run_id':'selected-run','plan_hash':'displayed-hash'}])
+            self.assertEqual(app._ui(HistoryInput).value,'unfinished draft')
+
+    async def test_project_form_and_escape_do_not_submit_composer(self):
+        from codex_flow.tui import FlowApp,HistoryInput
+        from codex_flow.ui_dialogs import ProjectDialog
+        from textual.widgets import Input
+        backend=StubBackend(); app=FlowApp(backend)
+        async with app.run_test(size=(120,45)) as pilot:
+            app._ui(HistoryInput).value='keep my draft'
+            await pilot.click('#ui-project')
+            self.assertIsInstance(app.screen,ProjectDialog)
+            app.screen.query_one('#project-path',Input).value=str(Path.cwd())
+            await pilot.press('enter')
+            await pilot.pause(.2)
+            self.assertEqual(backend.inputs,[])
+            await pilot.press('escape')
+            self.assertEqual(app._ui(HistoryInput).value,'keep my draft')
+            await pilot.pause(.3)
+            await pilot.click('#ui-project')
+            await pilot.pause(.2)
+            await pilot.click('#use-folder')
+            await pilot.pause(.2)
+            self.assertEqual(backend.inputs,[{'action':'project','path':str(Path.cwd())}])
+
+    async def test_reported_child_agents_have_separate_cards(self):
+        state=LiveState()
+        for identity in ('child-one','child-two'):
+            state.consume({'type':'stage','stage':'implementation','task_id':'same-task','provider':'antigravity',
+                           'agent_id':identity,'parent_agent_id':'parent-agent','state':'running'})
+        self.assertIn('implementation:same-task:child-one',state.cards)
+        self.assertIn('implementation:same-task:child-two',state.cards)
+
+    async def test_manual_decision_form_requires_evidence(self):
+        from codex_flow.tui import FlowApp
+        from codex_flow.ui_dialogs import ChoiceDialog
+        from textual.widgets import TextArea
+        backend=StubBackend();app=FlowApp(backend)
+        async with app.run_test(size=(120,45)) as pilot:
+            backend.events.append({'type':'ui_options','action':'decision','run_id':'run',
+                                   'items':[{'id':'criterion','kind':'accept','candidate':'exact-candidate','label':'Check the animation by hand'}]})
+            await pilot.pause(.3)
+            self.assertIsInstance(app.screen,ChoiceDialog)
+            await pilot.click('#confirm-choice')
+            self.assertEqual(backend.inputs,[])
+            await pilot.pause(.3)
+            app.screen.query_one(TextArea).text='Verified the animation and pause control'
+            await pilot.click('#confirm-choice')
+            await pilot.pause(.2)
+            self.assertEqual(backend.inputs,[{'action':'decision','run_id':'run','kind':'accept','identity':'criterion',
+                                             'candidate':'exact-candidate','evidence':'Verified the animation and pause control'}])
+
     async def test_shortcut_submission_errors_leave_ui_available(self):
         from codex_flow.tui import FlowApp
         from textual.widgets import Input
@@ -88,7 +159,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.press('d','r','a','f','t')
             backend.events.append({'type':'error','attention':True,'message':'repair-budget-exhausted'})
             await pilot.pause(.2)
-            self.assertTrue(app.zoomed)
+            self.assertFalse(app.zoomed)
             self.assertEqual(app.document['title'],'Execution requires attention')
             self.assertEqual(app.query_one(Input).value,'draft')
 
@@ -102,6 +173,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                 {'type':'stage','stage':'implementation','task_id':name,'attempt_id':name,'state':'running','cwd':'D:/work/'+name}
                 for name in ('alpha','beta')])
             await pilot.pause(.2)
+            app.select_card('implementation:alpha')
             await pilot.press('h','i')
             await pilot.press('f6','f2','f3')
             await pilot.pause(.2)
@@ -128,7 +200,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             backend.events.append({'type':'run','run':SimpleNamespace(run_id='run',version=2,events=(
                 {'type':'plan_ready','approval_hash':'exact-hash','plan':{'tasks':[{'id':'one'}]}},))})
             await pilot.pause(.2)
-            self.assertTrue(app.zoomed)
+            self.assertFalse(app.zoomed)
             self.assertEqual(app.document['title'],'Plan approval')
             self.assertEqual(app.query_one(Input).value,'draft')
             self.assertEqual(backend.inputs,[])

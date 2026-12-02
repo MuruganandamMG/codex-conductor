@@ -34,10 +34,14 @@ class Card:
     milestones: deque = field(default_factory=lambda: deque(maxlen=200))
     raw_mode: bool = False
     revision: int = 0
+    provider: str = 'flow'
+    agent_id: str = ''
+    parent_agent_id: str = ''
 
     @property
     def title(self):
-        return f'{TITLES.get(self.stage, self.stage)} · {self.task_id}'
+        owner={'codex':'Codex','antigravity':'Antigravity','flow':'Flow'}.get(self.provider,self.provider)
+        return f'{TITLES.get(self.stage, self.stage)} · {owner} · {self.task_id}'
 
     def lines(self):
         counts = {kind: sum(v == kind for v in self.checks.values()) for kind in ('passed', 'failed', 'running')}
@@ -64,6 +68,13 @@ class LiveState:
         self.candidate = None
         self.run = None
         self.revision = 0
+        self.ensure_stages()
+
+    def ensure_stages(self):
+        for stage in ('planning','implementation','checks','repair','review','integration'):
+            if not any(card.stage==stage for card in self.cards.values()):
+                key=stage+':overview'
+                self.cards[key]=Card(key,stage,'overview',state='queued',message='Waiting for this stage')
 
     def consume(self, event):
         kind = event.get('type')
@@ -77,6 +88,13 @@ class LiveState:
             self.run_id, self.state = run.run_id, run_state(run)
             plan = latest_event(run, 'plan_ready') or {}
             self.plan_hash, self.plan = plan.get('approval_hash'), plan.get('plan')
+            self.ensure_stages()
+            if self.plan:
+                for task in self.plan.get('tasks',[]):
+                    key='implementation:'+task['id']
+                    if key not in self.cards:
+                        self._update({'type':'stage','stage':'implementation','task_id':task['id'],'state':'queued',
+                                      'message':'Waiting for approval' if self.state=='awaiting_approval' else 'Waiting for dispatch'})
             attention = latest_event(run, 'needs_attention') or latest_event(run, 'failed') or {}
             self.attention = str(attention.get('reason', '')) if self.state in ('needs_attention', 'failed') else ''
             final = latest_event(run, 'completed') or {}
@@ -95,6 +113,9 @@ class LiveState:
     def _update(self, event):
         stage, task = str(event.get('stage', 'conversation')), str(event.get('task_id', 'request'))
         key = stage + ':' + task
+        if event.get('agent_id') and event.get('parent_agent_id') not in (None,'','controller'):
+            key += ':'+str(event['agent_id'])
+        if task!='overview': self.cards.pop(stage+':overview',None)
         if key not in self.cards:
             # Bound retained completed cards; active cards are never discarded.
             if len(self.cards) >= 128:
@@ -111,7 +132,7 @@ class LiveState:
         if event['type'] == 'output':
             card.raw.append(safe_text(event.get('text', ''))[:8192])
             return
-        for name in ('state', 'message', 'file', 'cwd'):
+        for name in ('state', 'message', 'file', 'cwd','provider','agent_id','parent_agent_id'):
             if name in event: setattr(card, name, safe_text(event[name])[:2000])
         if 'command' in event:
             command = event['command']

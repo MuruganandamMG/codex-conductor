@@ -25,9 +25,10 @@ Python runs the controller. Textual renders the interface. Git provides managed 
 | Capability | In practice |
 | --- | --- |
 | **One persistent input** | Ask questions or describe changes without choosing a chat/run mode. Use ↑ / ↓ to recall session history. |
-| **Live stage cards** | Inspect planning, workers, checks, repair, review, and integration while work proceeds. |
+| **Stages visible from startup** | Planning, workers, checks, repair, review, and integration appear immediately. Queued stages are clearly distinguished from running work. |
 | **Structured status first** | See the current task, command or file when available, check outcomes, and repair iteration. Open raw logs on demand. |
-| **Approval before edits** | Writable workers wait for approval of the exact plan hash. |
+| **Click-based approval** | Review the proposed work and choose Approve plan. Flow carries the exact hash automatically; writable workers wait for that decision. |
+| **Project and run pickers** | Browse project folders and select saved runs through the UI. |
 | **Managed execution** | Workers use isolated Git worktrees. Parallel execution requires verified compatibility and eligible tasks. |
 | **Reviewable output** | Inspect a candidate patch and a JSON report with checks, findings, and evidence. |
 
@@ -54,21 +55,22 @@ cd codex-conductor
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-ui.lock
 .\.venv\Scripts\python.exe -m pip install --no-deps -e .
-.\.venv\Scripts\codex-flow.exe doctor --repo 'D:\My Project'
-.\.venv\Scripts\codex-flow.exe shell --repo 'D:\My Project'
+.\.venv\Scripts\codex-flow.exe
 ```
 
-Replace `D:\My Project` with your project folder. This installs the checkout into a local environment. For a persistent `codex-flow` command on PATH, offline wheels, or an isolated external Python runtime, follow the [owned installation guide](docs/guide.md#installing-flow).
+Choose **Project** in the terminal, browse to your project folder, and select **Use this folder**. Then ask a question or describe a change. There is no need to type a path flag or select a chat/run mode.
+
+These steps install the checkout into a local environment. For a persistent `codex-flow` command on PATH, offline wheels, or an isolated external Python runtime, follow the [owned installation guide](docs/guide.md#installing-flow). After updating an existing checkout or installation, restart Flow to load the updated UI.
 
 The Codex version is checked explicitly; a newer CLI may require a compatibility update. Model turns and live probes can consume account capacity. Flow uses the CLI-managed ChatGPT route, with no API-key fallback.
 
 ## Your first change
 
 1. **Describe the work.** Type `Add regression tests for login` in the input bar. Flow prepares a plan.
-2. **Review the scope.** Open `/plan` and inspect the tasks, write scopes, checks, and approval hash.
-3. **Approve that plan.** Enter `/approve EXACT_PLAN_HASH` using the displayed hash. Eligible workers then execute in managed worktrees.
-4. **Follow the result.** Inspect cards as checks, bounded repair, review, and integration proceed. Flow foregrounds decision points when human input is needed.
-5. **Review the candidate.** Open `/diff` and `/report`. Applying the patch to your source checkout is your next decision.
+2. **Review the scope.** Choose **Review plan** and inspect the tasks, file scopes, and checks in the review dialog.
+3. **Approve that plan.** Choose **Approve plan**. Flow binds the decision to the exact displayed plan; you do not need to copy a hash or type a command.
+4. **Follow the result.** Planning, execution, checks, repair, review, and integration cards are visible by default. Notices explain when a decision is needed without replacing the overview.
+5. **Review the candidate.** Choose **Patch** and **Report**. Applying the patch to your source checkout is your next decision.
 
 A question such as `How is login tested?` returns an inline read-only answer instead of opening a change pipeline.
 
@@ -77,6 +79,25 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 <img src="docs/images/codex-conductor-terminal.svg" alt="Illustrative Textual terminal showing stage cards above a persistent input bar." width="100%" />
 
 *Rendered from the Textual interface with illustrative sample data; not a live execution recording.*
+
+### Everyday controls
+
+| Control | What happens |
+| --- | --- |
+| **Project** | Browse folders and select the project to work on. |
+| **Open run** | Select a saved run for the current project. |
+| **Review plan** | Read requirements, tasks, file scopes, risks, dependencies, and checks. **Approve plan** approves that exact snapshot. |
+| **Retry / Resume** | Retry eligible planning failures or reconcile and continue an approved run. |
+| **Pause / Cancel** | Request a run-wide pause or safe cancellation. |
+| **Patch / Report** | Open the candidate patch or JSON evidence report. |
+| **Manual decision** | Select a manual criterion or finding and enter evidence or a waiver reason. Flow supplies the candidate identity. |
+| **Configuration** | Browse to a configuration file. A revised plan requires renewed review. |
+| **Details** | Inspect the reported failure or decision details when needed. |
+| **Agents** | Inspect reported provider, agent, and parent identities. |
+
+The selected run, plan hash, and candidate travel with the UI action automatically. Browsing folders, reviewing a plan, or inspecting a report does not start writable work. Notices preserve the overview and your draft; expand a card explicitly when you want a larger inspector. On smaller terminals, scroll the stage area or toolbar to reach additional cards and controls.
+
+### Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
@@ -92,7 +113,9 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 Worker panes are read-only inspectors. Pause can wait for a safe boundary; a control request is distinct from confirmed controller state. Input recall stays in memory for the current terminal session.
 
 <details>
-<summary><strong>Useful commands inside Flow</strong></summary>
+<summary><strong>Advanced: optional slash commands and scripting</strong></summary>
+
+The controls above cover ordinary use. These commands remain available for experienced users and existing workflows.
 
 | Command | Purpose |
 | --- | --- |
@@ -111,6 +134,23 @@ The [operating guide](docs/guide.md#command-reference) documents the separate Po
 
 </details>
 
+## Agents and provider support
+
+| Provider | Current status |
+| --- | --- |
+| **Codex CLI** | Enabled. Uses verified CLI capabilities and existing CLI-managed ChatGPT sign-in. |
+| **Antigravity** | Planned. No execution adapter is enabled yet. |
+
+Flow controls isolated stage agents and workers. Cards and the **Agents** view expose reported identities and parent relationships; separately reported child agents can have distinct cards. Current verified Codex worker controls disable nested CLI agents. Agent labels and queued cards do not imply that an additional process is executing.
+
+Future Antigravity integration must preserve approval, capability checks, bounded streams, process ownership, and worktree isolation. The [UI and provider design](docs/superpowers/plans/2026-12-02-ui-controls-and-providers.md) records that boundary.
+
+## Specialized maintenance skill
+
+The [codex-flow-terminal skill](skills/codex-flow-terminal/SKILL.md) helps agents develop and debug Flow's terminal: UI-first decisions, default stage visibility, draft preservation, stale-decision rejection, and provider integration boundaries.
+
+Invoke it as **`$codex-flow-terminal`** in a Codex environment where the skill is installed. Its source is included under `skills/codex-flow-terminal/`; installation and discovery are separate from the application's runtime dependencies. It supports maintaining Flow itself, while the existing `codex-orchestrate` skill supports operating managed runs.
+
 ## Execution boundaries
 
 - **Approval is specific.** The hash binds the plan and controller inputs. A revision can require renewed approval.
@@ -127,11 +167,13 @@ The [Windows verification record](docs/verification/2026-12-02-unified-live-term
 
 The [earlier Windows acceptance record](docs/verification/2026-11-30-windows-acceptance.md) documents additional orchestration exercises. The records describe the tested environments and evidence. Classic console hosts and cross-volume upgrade layouts have limits described in the operating guide and verification record.
 
+The [UI controls verification record](docs/verification/2026-12-02-ui-controls.md) covers the newer forms, default stage cards, typed decision binding, specialized skill, and provider-status presentation.
+
 ## Project status
 
-**Implemented:** the unified Textual terminal, inline Q&A, managed change pipeline, exact-hash approval, bounded repair and review, candidate export, and owned installation tooling.
+**Implemented:** the unified Textual terminal, folder and run pickers, plan approval and manual-decision forms, default stage cards, input recall, reported agent relationships, inline Q&A, managed execution, bounded repair/review, candidate export, and owned installation tooling.
 
-**Planned:** run inventory, disk/worktree usage views, cleanup, and unified maintenance commands. These are roadmap items, not currently available commands.
+**Planned:** Antigravity execution, disk/worktree usage views, cleanup, and unified maintenance commands. Saved runs are already available through **Open run** in the terminal.
 
 To work on the project, see [development instructions](docs/guide.md#development-and-roadmap). To regenerate the visual assets, install Pillow in a development environment and run `python docs/render_readme.py`; Pillow is not a runtime dependency.
 

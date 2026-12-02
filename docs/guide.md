@@ -21,8 +21,8 @@ Flow uses the existing CLI-managed ChatGPT login. There is no API-key fallback o
    codex-flow run 'Add regression tests for login' --repo 'D:\My Project'
    ```
 
-2. Review `/plan`, including tasks, checks, scopes, and the exact hash. In the live UI enter `/approve EXACT_PLAN_HASH`. The standalone `codex-flow run` command retains its existing `y/N` approval prompt and exit codes. Declining leaves the run in `awaiting_approval`.
-3. After approval, Flow schedules managed workers, runs checks, repairs within budget, reviews changes, and integrates the candidate. The live UI opens final review attention; inspect `/diff` and `/report`. The standalone `run` command prints the patch and report paths. Review both before bringing the patch into your source checkout.
+2. In the live UI, choose **Review plan**, inspect tasks, checks, and file scopes, then choose **Approve plan**. Flow supplies the exact displayed hash automatically. The standalone `codex-flow run` command retains its existing `y/N` approval prompt and exit codes. Declining leaves the run in `awaiting_approval`.
+3. After approval, Flow schedules managed workers, runs checks, repairs within budget, reviews changes, and integrates the candidate. Stage cards remain visible. When the candidate is ready, choose **Patch** and **Report**. The standalone `run` command prints the patch and report paths. Review both before bringing the patch into your source checkout.
 
 `run` uses the current directory when `--repo` is omitted. It initializes Git if the project has no repository. Flow keeps candidate changes in its managed worktrees. When `run` has no interactive input, it saves the plan and exits with code `2` instead of waiting for approval.
 
@@ -82,7 +82,7 @@ Run `codex-flow COMMAND --help` for all standalone flags. In the live terminal, 
 
 For automation, read JSON `state` alongside the PowerShell exit code `$LASTEXITCODE`. For managed run commands, `2` means approval is required, `3` means the run needs attention or is paused, pending cancellation, or newly created, `4` signals failure, and `5` means confirmed cancellation. `64` signals an invalid invocation. Status, report, and control commands can succeed while the run is still in progress.
 
-The standalone `accept` command permits an omitted `--candidate` and checks the current candidate when recording evidence. The live terminal requires an explicit candidate hash for `/accept`, including its evidence-file form.
+The **Manual decision** form supplies the selected run, criterion/finding, and displayed candidate automatically. For advanced commands, standalone `accept` permits an omitted `--candidate` and checks the current candidate when recording evidence; `/accept` requires an explicit candidate hash, including its evidence-file form.
 
 ## Configuration and files
 

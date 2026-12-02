@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Flow Terminal"
+  short_description: "Build clear, verified orchestration terminal controls"
+  default_prompt: "Use $codex-flow-terminal to improve and verify the live terminal experience while preserving controller safety."
