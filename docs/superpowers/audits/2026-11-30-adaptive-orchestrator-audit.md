@@ -24,9 +24,9 @@ Primary-agent recheck commands were `codex --version`, `codex login status`, `py
 | Configuration | `--model`, `--config`, `--profile`, `--cd`, sandbox choices | Effective auth, model or reasoning acceptance |
 | Workflow interfaces | `exec resume`, `exec fork`, `--worktree`, `--enable/--disable` | Native agent disable behavior, process ownership or automatic recovery |
 | app-server | Local help labels it experimental; stdio available | Successful metadata handshake, catalog or inference entitlements |
-| Project | `D:/CLI-Main` has docs and is not a Git repo | Product implementation; Git initialization remains proposed |
+| Project | The proposed Windows workspace had planning docs but was not yet a Git repo | Product implementation; Git initialization remains proposed |
 
-Relevant local config observations, not copied wholesale: default candidate model `gpt-6.1-sol`, reasoning `low`; current approval `never` and sandbox `danger-full-access`; configured stdio `node_repl` has desktop/native-pipe dependencies; `browseros-neo` is HTTP; twelve enabled plugin entries; hooks/notify configured. Approximately 882 direct `.codex/skills` entries and three `.agents/skills` entries were inventoried; plugin-contained skills are additional. These counts are discovery context, not capabilities to load into every worker.
+Relevant local config observations, not copied wholesale: model and reasoning defaults existed; approval and sandbox settings were broad; configured tools included desktop-dependent and HTTP integrations, with hooks and notifications enabled. Installed skill and plugin inventories were large. These observations are discovery context, not capabilities to load into every worker.
 
 The model cache has a November 30 fetch date but records client 0.171.0, older than active CLI 0.172.0. Cached model/effort entries are candidates only. No app-server metadata handshake or inference entitlement probe was completed in this planning turn.
 

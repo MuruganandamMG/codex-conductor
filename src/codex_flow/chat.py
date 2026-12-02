@@ -84,7 +84,7 @@ async def _prepare_chat(repo, cancel_event):
     servers = local_inventory(repo, env)
     await verify_launcher(launcher, repo, env, cancel_event)
     for _ in range(2):
-        controls = worker_controls(servers, shell=True)
+        controls = worker_controls(servers, allow_shell_tool=True)
         controls.extend(("-c", 'sandbox_mode="read-only"', "-c", 'model_provider="openai"'))
         prefix = [str(launcher.executable), *controls]
         effective, requirements, _ = await metadata(prefix, repo, env, cancel_event=cancel_event)
@@ -100,7 +100,7 @@ async def _prepare_chat(repo, cancel_event):
                 model,
                 effective.get("model_reasoning_effort"),
                 requirements=requirements,
-                shell=True,
+                allow_shell_tool=True,
             )
             prefix = pin_credential_store(prefix, effective)
             await verify_login(prefix, repo, env, cancel_event)

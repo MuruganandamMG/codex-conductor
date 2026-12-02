@@ -310,15 +310,15 @@ def _verify_requirements(requirements, sandbox, model, desired_features):
     raise Unavailable("managed-reviewer-unverified")
 
 
-def _verify_controls(config, common, sandbox, model, effort, *, requirements, shell=False):
+def _verify_controls(config, common, sandbox, model, effort, *, requirements, allow_shell_tool=False):
     required = {"model": model, "model_reasoning_effort": effort, "model_provider": "openai",
                 "sandbox_mode": sandbox, "approval_policy": "never", "approvals_reviewer": "user",
                 "web_search": "disabled", "allow_login_shell": False, "notify": []}
     features = config.get("features", {})
     desired_features = {common[i + 1]: False for i, arg in enumerate(common) if arg == "--disable"}
-    desired_features["shell_tool"] = shell
+    desired_features["shell_tool"] = allow_shell_tool
     _verify_requirements(requirements, sandbox, model, desired_features)
-    if shell and (not isinstance(features, dict) or features.get("shell_tool") is not True):
+    if allow_shell_tool and (not isinstance(features, dict) or features.get("shell_tool") is not True):
         raise Unavailable("required-capability-unavailable")
     write = config.get("sandbox_workspace_write") or {}
     if (any(config.get(key) != value for key, value in required.items())
@@ -343,7 +343,7 @@ async def _prepare(spec, context):
     writable = choice.role in {"implementation", "repair"}
     sandbox = "workspace-write" if writable else "read-only"
     for _ in range(2):
-        common = worker_controls(servers, shell="shell" in spec.required_tools)
+        common = worker_controls(servers, allow_shell_tool="shell" in spec.required_tools)
         for key, value in (("model", candidate.model), ("model_reasoning_effort", candidate.effort),
                            ("model_provider", "openai"), ("sandbox_mode", sandbox)):
             common.extend(("-c", key + "=" + json.dumps(value, ensure_ascii=False)))
@@ -352,7 +352,7 @@ async def _prepare(spec, context):
         extra = server_names(effective) - servers
         if not extra:
             _verify_controls(effective, common, sandbox, candidate.model, candidate.effort,
-                             requirements=requirements, shell="shell" in spec.required_tools)
+                             requirements=requirements, allow_shell_tool="shell" in spec.required_tools)
             break
         servers.update(extra)
     else:

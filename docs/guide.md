@@ -156,6 +156,8 @@ This is also a way to try checkout changes before updating the launcher PowerShe
 
 **Codex Flow and Codex CLI have separate versions.** The Flow installer upgrades the Flow package, dependencies, launcher, and skill. A newer Codex binary can be refused by this Flow checkout until compatibility is verified.
 
+After changing Codex CLI, run `codex-flow doctor --repo 'D:\My Project'` before starting a run. If the version is unsupported, use the verified CLI 0.172.0 until Flow has a compatibility update. Open an issue with the new CLI version and the doctor's diagnostic category; do not include authentication tokens, local config values, or private run logs. `doctor --live` performs bounded account-using probes and is optional.
+
 From the new Flow source checkout, repeat the source installer using the installation's original environment, skill, launcher, and state-root paths. For a custom installation, the manifest in the environment directory identifies those paths. Set `$environment` to your actual environment if you chose a different folder during installation.
 
 ```powershell
@@ -220,4 +222,15 @@ $env:PYTHONPATH = Join-Path (Get-Location) 'src'
 python -m unittest discover -s tests
 ```
 
-The unified live terminal and approved run lifecycle are implemented. Run inventory, worktree and disk-usage inspection, cleanup, and unified maintenance commands remain planned. The source installer is the current entry point for installation, upgrades, and uninstall.
+Use a direct Python interpreter for the full Windows suite. A virtual environment's `python.exe` launcher can create an additional process and make two native process-identity assertions fail. With the checkout's `.venv` installed as shown in the README, run the base interpreter with the venv's dependencies on `PYTHONPATH`:
+
+```powershell
+$repo = (Get-Location).Path
+$basePython = & .\.venv\Scripts\python.exe -c 'import sys; print(sys._base_executable)'
+$env:PYTHONPATH = "$repo\src;$repo\.venv\Lib\site-packages"
+& $basePython -B -m unittest discover -s tests
+```
+
+The [Windows CI workflow](../.github/workflows/windows-tests.yml) uses `actions/setup-python` to provide a direct interpreter. The suite uses fixtures and does not sign in to Codex.
+
+The unified live terminal and approved run lifecycle are implemented, including saved-run selection in the terminal. Worktree and disk-usage inspection, cleanup, and unified maintenance commands remain planned. The source installer is the current entry point for installation, upgrades, and uninstall.

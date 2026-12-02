@@ -62,7 +62,7 @@ Choose **Project** in the terminal, browse to your project folder, and select **
 
 These steps install the checkout into a local environment. For a persistent `codex-flow` command on PATH, offline wheels, or an isolated external Python runtime, follow the [owned installation guide](docs/guide.md#installing-flow). After updating an existing checkout or installation, restart Flow to load the updated UI.
 
-The Codex version is checked explicitly; a newer CLI may require a compatibility update. Model turns and live probes can consume account capacity. Flow uses the CLI-managed ChatGPT route, with no API-key fallback.
+The Codex version is checked explicitly. If you update Codex CLI, run `.\.venv\Scripts\codex-flow.exe doctor --repo 'D:\My Project'` before starting a run. If it reports an unsupported version, keep using the verified CLI 0.172.0 or report the new version and diagnostic category in a [compatibility issue](https://github.com/MuruganandamMG/codex-conductor/issues); Flow must be updated and verified before it can use that CLI. Model turns and live probes can consume account capacity. Flow uses the CLI-managed ChatGPT route, with no API-key fallback.
 
 ## Your first change
 
@@ -176,6 +176,8 @@ The [UI controls verification record](docs/verification/2026-12-02-ui-controls.m
 **Planned:** Antigravity execution, disk/worktree usage views, cleanup, and unified maintenance commands. Saved runs are already available through **Open run** in the terminal.
 
 To work on the project, see [development instructions](docs/guide.md#development-and-roadmap). To regenerate the visual assets, install Pillow in a development environment and run `python docs/render_readme.py`; Pillow is not a runtime dependency.
+
+The project is released under the [MIT License](LICENSE).
 
 ---
 

@@ -170,12 +170,12 @@ def server_names(settings):
     return set(servers)
 
 
-def worker_controls(servers, *, shell=False):
+def worker_controls(servers, *, allow_shell_tool=False):
     flags = []
-    if shell:
+    if allow_shell_tool:
         flags.extend(("--enable", "shell_tool"))
     disabled = ["hooks", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "computer_use"]
-    if not shell:
+    if not allow_shell_tool:
         disabled.append("shell_tool")
     for feature in disabled:
         flags.extend(("--disable", feature))
