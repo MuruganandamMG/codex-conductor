@@ -83,6 +83,35 @@ Run IDs must be explicit; the CLI never guesses the latest run. Approval applies
 
 For offline or controller use, `start --plan-file FILE` accepts validated plan JSON instead of invoking a planner.
 
+## How a managed run works
+
+1. **Inspect and snapshot.** Flow checks the local Codex CLI and project instructions, captures the Git baseline and applicable checks, and records a run outside the source checkout. If needed, `run` initializes Git in the chosen project folder without replacing its files.
+2. **Plan and approve.** The planner produces a validated dependency graph, requirements, completion criteria, checks, write scopes, and risk labels. The approval hash binds the plan to the source baseline, execution policy, checks, routing pools, instructions, skills, and configuration revision. Any material change makes the old approval stale.
+3. **Execute bounded work.** The scheduler runs eligible tasks in owned Git worktrees, observes configured resource/model limits, routes roles across discovered model and reasoning pairs, and uses bounded repair attempts. Work does not modify the original checkout.
+4. **Verify and review.** Declared checks run with time limits. Task and final candidate reviews use fingerprints so findings and evidence apply to the exact candidate they reviewed. Stale evidence must be re-established; manual criteria and finding waivers require human evidence.
+5. **Integrate and report.** Flow integrates accepted task commits, performs final verification, and records the candidate patch and evidence report. Inspect those artifacts before applying changes to the original checkout.
+
+Pause and cancel are durable requests; a request being accepted does not mean a worker has stopped. Flow verifies owned process termination before marking cancellation complete. If a worker or integration is interrupted, status and reports retain the run state and recovery evidence.
+
+## Configuration
+
+Settings layer from built-in defaults, `~/.codex-flow/config.toml`, an optional project `.codex-flow.toml` (or `--project-config FILE`), then supported CLI overrides. `codex-flow config --repo PATH` shows effective values and their origins. Project settings cannot widen the inherited execution policy. Model candidates are exact model/effort pairs and remain unverified until capability evidence is collected.
+
+Example user configuration:
+
+```toml
+[budget]
+max_model_calls = 80
+max_repairs_per_run = 8
+max_model_processes = 2
+
+[roles.planning]
+normal = [{ model = "YOUR_MODEL", effort = "YOUR_EFFORT" }]
+strong = []
+```
+
+The remaining budget fields, execution policy fields, and roles (`exploration`, `planning`, `implementation`, `repair`, `review`) are validated against the installed version. Use `doctor` to discover local support; `doctor --live` requests bounded probes and may consume account usage. Configuration does not grant unsupported tools or authorize external integrations.
+
 ## Commands
 
 | Command | Purpose |
@@ -105,6 +134,8 @@ For offline or controller use, `start --plan-file FILE` accepts validated plan J
 | `accept RUN_UUID ...` | Record evidence for a manual criterion |
 | `waive RUN_UUID ...` | Record a reason for a specific reviewed finding |
 | `restore RUN_UUID --task TASK --checkpoint COMMIT` | Restore an owned, quiescent worker checkpoint |
+
+The interactive `flow>` prompt accepts bare text as a native Codex chat question, `/chat` to enter the native chat before typing, `/run REQUEST` to plan and execute a change, `/project PATH` to switch the active folder, `/help [COMMAND]` for contextual help, and `/exit` to quit. Slash commands can also invoke the normal CLI commands. Native chat is a separate, read-only Codex mode; it does not create a managed run or change its approval rules.
 
 See `codex-flow COMMAND --help` for each command's required arguments. A successful `pause` or `cancel` command means the request was accepted; cancellation is complete only after status confirms `cancelled` and owned process termination is verified.
 
@@ -139,6 +170,11 @@ To pin a directly runnable Python executable, add `--runtime-python 'C:\Path\To\
 - Runtime storage uses protected private permissions and an exclusive schema lease.
 - Reports include checks, candidate identity, findings, waivers, manual acceptances, usage, and configured limits. Completion prose alone does not prove a criterion passed.
 - Request bodies, environment values, and log bodies are not copied into reports. Credential-like summaries are redacted; truncation and disk errors remain visible.
+- Run records use a versioned SQLite store with append-only lifecycle events; artifacts, worker process identities, workspace ownership, and resource leases support restart and crash recovery.
+- Project snapshots exclude ignored inputs. Those inputs are recorded for explicit provisioning and do not silently enter worker worktrees.
+- The installer previews changes by default, copies a hash-checked package and skill into an isolated environment, and retains verified backups for upgrades. Uninstall also previews first and removes only identity- and hash-verified targets.
+
+The tracked skill provides a discoverable `$codex-orchestrate` entry point while delegating scheduling, process ownership, retries, and recovery to the CLI. Native chat is explicitly read-only; managed code changes happen through approved runs.
 
 Supported CLI versions, model settings, plugin transport, OAuth, desktop sessions, and external tools can limit unattended operation. Desktop-bound integrations may need their app or session available. Capabilities are not guaranteed compatible without evidence.
 
