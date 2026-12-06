@@ -77,7 +77,7 @@ def _chat_prompt(prompt, history):
     return "\n\n".join(lines)
 
 
-async def _prepare_chat(repo, cancel_event):
+async def _prepare_chat(repo, cancel_event, model_override=None):
     env = stage_environment(os.environ)
     env['CODEX_FLOW_WORKER'] = '1'
     launcher = discover_launcher(env)
@@ -86,19 +86,26 @@ async def _prepare_chat(repo, cancel_event):
     for _ in range(2):
         controls = worker_controls(servers, allow_shell_tool=True)
         controls.extend(("-c", 'sandbox_mode="read-only"', "-c", 'model_provider="openai"'))
+        if model_override is not None:
+            model, effort = model_override
+            controls.extend(("-c", f"model={json.dumps(model)}",
+                             "-c", f"model_reasoning_effort={json.dumps(effort)}"))
         prefix = [str(launcher.executable), *controls]
         effective, requirements, _ = await metadata(prefix, repo, env, cancel_event=cancel_event)
         extra = server_names(effective) - servers
         if not extra:
             model = effective.get("model")
+            effort = effective.get("model_reasoning_effort")
             if isinstance(model, str) and model.startswith("-"):
+                raise Unavailable("chat-controls-unverified")
+            if model_override is not None and (model, effort) != model_override:
                 raise Unavailable("chat-controls-unverified")
             _verify_controls(
                 effective,
                 controls,
                 "read-only",
                 model,
-                effective.get("model_reasoning_effort"),
+                effort,
                 requirements=requirements,
                 allow_shell_tool=True,
             )
@@ -111,7 +118,7 @@ async def _prepare_chat(repo, cancel_event):
     raise Unavailable("chat-controls-unverified")
 
 
-async def ask(repo, prompt, *, history=(), resume=None, cancel_event=None) -> dict:
+async def ask(repo, prompt, *, history=(), resume=None, cancel_event=None, model_override=None) -> dict:
     """Run one noninteractive read-only Codex exec turn and classify intent."""
     _guard_worker()
     repo = Path(repo).resolve()
@@ -128,7 +135,7 @@ async def ask(repo, prompt, *, history=(), resume=None, cancel_event=None) -> di
     deadline = asyncio.get_running_loop().time() + CHAT_TIMEOUT_SECONDS
     try:
         async with asyncio.timeout_at(deadline):
-            prefix, env = await _prepare_chat(repo, cancel_event)
+            prefix, env = await _prepare_chat(repo, cancel_event, model_override)
     except TimeoutError:
         raise Unavailable("timeout") from None
 

@@ -30,6 +30,26 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
                 await backend.handle_action('approve',run_id=backend.run_id,plan_hash='old-hash')
         self.assertIsNone(latest_event(self.store.read_run(backend.run_id),'approved'))
 
+    async def test_auto_approve_applies_only_to_new_validated_plans(self):
+        backend = self.backend(planner=AsyncMock(return_value=self.plan))
+        with (patch('codex_flow.config.load_config', return_value=self.config),
+              patch.object(backend, '_advance', new_callable=AsyncMock) as advance,
+              bind_sink(backend.publish)):
+            await backend.handle('/run first change')
+            pending = backend.run_id
+            await backend.handle('/permissions auto-approve')
+            self.assertEqual(run_state(self.store.read_run(pending)), 'awaiting_approval')
+            advance.assert_not_awaited()
+            await backend.handle('/cancel')
+            await backend.handle('/run second change')
+            run = self.store.read_run(backend.run_id)
+            self.assertEqual(run_state(run), 'approved')
+            self.assertEqual(latest_event(run, 'approved')['approval_hash'],
+                             latest_event(run, 'plan_ready')['approval_hash'])
+            advance.assert_awaited_once()
+            await backend.handle('/permissions manual')
+            self.assertFalse(backend.auto_approve)
+
     async def test_project_selection_uses_literal_path_and_saved_run_choices(self):
         backend=self.backend()
         run=self.store.create_run(self.config,'inspect')

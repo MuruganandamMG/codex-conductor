@@ -62,14 +62,20 @@ def _policy(previous: ExecutionPolicy, values: dict[str, object], *, project: bo
     return policy
 
 
-def _codex_default(home: Path) -> tuple[tuple[ModelCandidate, ...], ConfigOrigin]:
+def codex_model_settings(home: Path) -> tuple[str, str, Path]:
     configured_home = os.environ.get("CODEX_HOME")
     codex_home = Path(configured_home).expanduser() if configured_home else home / ".codex"
     path = (codex_home / "config.toml").resolve()
     settings = _read_toml(path)
     model = settings.get("model")
     effort = settings.get("model_reasoning_effort")
-    if not isinstance(model, str) or not isinstance(effort, str):
+    return (model if isinstance(model, str) else "",
+            effort if isinstance(effort, str) else "", path)
+
+
+def _codex_default(home: Path) -> tuple[tuple[ModelCandidate, ...], ConfigOrigin]:
+    model, effort, path = codex_model_settings(home)
+    if not model or not effort:
         return (), "default"
     return (ModelCandidate(model, effort),), path
 

@@ -25,7 +25,7 @@ Python runs the controller. Textual renders the interface. Git provides managed 
 | Capability | In practice |
 | --- | --- |
 | **One persistent input** | Ask questions or describe changes without choosing a chat/run mode. Use ↑ / ↓ to recall session history. |
-| **Stages visible from startup** | Planning, workers, checks, repair, review, and integration appear immediately. Queued stages are clearly distinguished from running work. |
+| **Activity on demand** | Open Activity to see planning, workers, checks, repair, review, and integration. Each stage shows whether it is queued, running, blocked, or finished. |
 | **Structured status first** | See the current task, command or file when available, check outcomes, and repair iteration. Open raw logs on demand. |
 | **Click-based approval** | Review the proposed work and choose Approve plan. Flow carries the exact hash automatically; writable workers wait for that decision. |
 | **Project and run pickers** | Browse project folders and select saved runs through the UI. |
@@ -69,14 +69,14 @@ The Codex version is checked explicitly. If you update Codex CLI, run `.\.venv\S
 1. **Describe the work.** Type `Add regression tests for login` in the input bar. Flow prepares a plan.
 2. **Review the scope.** Choose **Review plan** and inspect the tasks, file scopes, and checks in the review dialog.
 3. **Approve that plan.** Choose **Approve plan**. Flow binds the decision to the exact displayed plan; you do not need to copy a hash or type a command.
-4. **Follow the result.** Planning, execution, checks, repair, review, and integration cards are visible by default. Notices explain when a decision is needed without replacing the overview.
-5. **Review the candidate.** Choose **Patch** and **Report**. Applying the patch to your source checkout is your next decision.
+4. **Follow the run.** Open **Activity** to see live stages and worker output. Run notices appear above the conversation.
+5. **Review the candidate.** Choose **View patch** or **View report** when the changes are ready. Applying the patch to your source checkout is your next decision.
 
 A question such as `How is login tested?` returns an inline read-only answer instead of opening a change pipeline.
 
 ## The terminal
 
-<img src="docs/images/codex-conductor-terminal.svg" alt="Textual interface with a stage and agent sidebar, live worker inspector, and separate conversation and message area below." width="100%" />
+<img src="docs/images/codex-conductor-terminal.svg" alt="Codex Flow with Activity open, showing the current stage, worker output, conversation, and Send button." width="100%" />
 
 *Rendered from the Textual interface with illustrative sample data; not a live execution recording.*
 
@@ -86,18 +86,19 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 | --- | --- |
 | **Project** | Browse folders and select the project to work on. |
 | **Open run** | Select a saved run for the current project. |
+| **Activity** | Show or hide the stage list and live worker output. |
+| **Models** | Choose the model and reasoning effort for new work. |
+| **More** | Find run controls, review actions, plan permissions, and agent details. |
 | **Review plan** | Read requirements, tasks, file scopes, risks, dependencies, and checks. **Approve plan** approves that exact snapshot. |
 | **Retry / Resume** | Retry eligible planning failures or reconcile and continue an approved run. |
 | **Pause / Cancel** | Request a run-wide pause or safe cancellation. |
-| **Patch / Report** | Open the candidate patch or JSON evidence report. |
-| **Manual decision** | Select a manual criterion or finding and enter evidence or a waiver reason. Flow supplies the candidate identity. |
-| **Configuration** | Browse to a configuration file. A revised plan requires renewed review. |
-| **Details** | Inspect the reported failure or decision details when needed. |
-| **Agents** | Inspect reported provider, agent, and parent identities. |
+| **View patch / View report** | Open the candidate patch or JSON evidence report. |
+| **Record manual decision** | Select a manual criterion or finding and enter evidence or a waiver reason. Flow supplies the candidate identity. |
+| **Choose configuration** | Browse to a configuration file. A revised plan requires renewed review. |
 
-The stage and agent list sits beside the selected worker's live activity. Select a row to inspect its command, file, checks, and reported agent/parent identities; **Raw output** shows the process stream. Reported children appear beneath their parent within each stage. The conversation and its message input remain below the worker area, including while inspecting a report or expanding output. Run controls and review controls occupy separate rows.
+With **Activity** open, select a stage or agent to inspect its command, file, checks, and reported parent. Choose **Raw output** to see the process stream. The conversation and message input stay visible while you inspect workers or reports.
 
-The selected run, plan hash, and candidate travel with the UI action automatically. Browsing folders, reviewing a plan, or inspecting a report does not start writable work. Updates preserve your draft and scrollback. The initial selection follows active work until you choose a stage. On smaller terminals, scroll the stage list or toolbar to reach additional controls; below 70 columns, the list stacks above the inspector. Existing messages rewrap when resized.
+Flow binds decisions to the selected run, plan hash, and candidate. Updates preserve your draft and scrollback. The stage selection follows active work until you choose a stage. Messages rewrap when you resize the terminal.
 
 The same inspector handles planning, execution, checks, repair, review, and integration. Additional stages such as deployment appear only when reported by the event source; Flow does not currently implement a deployment executor. Agent rows describe observations, not enabled provider capabilities.
 
@@ -111,6 +112,9 @@ The same inspector handles planning, execution, checks, repair, review, and inte
 | **F3 / Esc** | Expand the inspector / return to the split view |
 | **F4** | Focus the input bar |
 | **F7** | Return the inspector to its latest output |
+| **F8** | Open model settings |
+| **F9** | Show or hide Activity |
+| **F10** | Open More |
 | **Page Up / Down** | Scroll the focused inspector or conversation |
 | **Ctrl+Page Up / Down** | Load older / newer retained log pages |
 | **Ctrl+P / Ctrl+X** | Request a run-wide pause / cancellation |

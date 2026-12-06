@@ -1,4 +1,5 @@
 """Textual owns terminal input and rendering; it never owns worker stdin."""
+import asyncio
 import json
 from collections import deque
 
@@ -69,7 +70,8 @@ class StageCard(Static, can_focus=True):
         child = card.parent_agent_id not in ('', 'controller')
         label = {'implementation':'Execution','checks':'Checks','repair':'Debug / repair'}.get(card.stage,TITLES.get(card.stage,card.stage))
         task = '' if card.task_id == 'overview' else ' · ' + card.task_id
-        text = f'{"↳ " if child else ""}{label}{task}\n{card.state.upper()} · {card.provider}'
+        text = f'{"  " if child else ""}{label}{task}\n{card.state.replace("_", " ").capitalize()}'
+        if card.task_id != 'overview': text += f' · {card.provider}'
         if child: text += f'\n{card.agent_id} ← {card.parent_agent_id}'
         self.styles.height = 4 if child else 3
         self.tooltip = safe_text(card.title + '\n' + '\n'.join(card.lines()))
@@ -88,44 +90,70 @@ class FlowApp(App):
     TITLE = 'Codex Flow'
     ENABLE_COMMAND_PALETTE = False
     CSS = '''
-    Screen { background: #101719; color: #d6e2df; }
-    #heading { height: 1; padding: 0 1; color: #9dd1c0; text-style: bold; }
-    #pipeline { height: 1; padding: 0 1; background: #1c292c; }
-    #agent-strip { height: 1; padding: 0 1; color: #91aaa9; }
-    #attention { height: auto; max-height: 2; padding: 0 1; color: #f0c879; }
-    #workbench { height: 3fr; min-height: 7; }
-    #overview { width: 34; height: 1fr; border: solid #344c50; border-title-color: #91aaa9; }
+    Screen {
+        background: #14181b;
+        color: #e1e8e8;
+        scrollbar-size: 1 1;
+        scrollbar-color: #607477;
+        scrollbar-background: #1d2428;
+    }
+    #heading {
+        height: 1; padding: 0 2; background: #222b30; color: #e1e8e8;
+        text-style: bold; text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    #toolbar { height: 3; padding: 1 1 0 1; background: #222b30; }
+    #pipeline {
+        height: 1; padding: 0 2; color: #a8b9bb;
+        text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    #attention { height: auto; max-height: 2; padding: 0 2; color: #f0c879; }
+    #next-actions { height: 1; padding: 0 1; }
+    #workbench { height: 2fr; min-height: 5; padding: 0 1; }
+    #overview { width: 28; height: 1fr; border: solid #47595e; border-title-color: #a8b9bb; margin-right: 1; }
     #cards { height: auto; }
-    .stage-card { height: 3; border-left: solid #344c50; padding: 0 1; overflow: hidden; text-wrap: nowrap; text-overflow: ellipsis; }
-    .stage-card.running { color: #9dd1c0; }
+    .stage-card {
+        height: 3; border-left: solid #47595e; padding: 0 1; overflow: hidden;
+        text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    .stage-card.running { color: #a8e4cc; }
     .stage-card.failed { color: #f0c879; }
     .stage-card.selected { border-left: solid #8cdbb7; background: #20332f; }
     .stage-card:focus { background: #29423b; }
     #terminal { width: 1fr; height: 1fr; }
-    #terminal-actions { height: 1; background: #1c292c; }
-    #terminal-actions Button { height: 1; min-width: 12; width: auto; border: none; margin: 0 1 0 0; padding: 0 1; }
-    #inspector { height: 1fr; border: solid #54776d; border-title-color: #9dd1c0; background: #101719; padding: 0 1; }
-    #chat { height: 2fr; min-height: 7; }
-    #feed { height: 1fr; min-height: 3; border: solid #344c50; border-title-color: #91aaa9; background: #131e21; padding: 0 1; }
-    #shortcuts { height: 1; padding: 0 1; color: #91aaa9; }
-    #composer { height: 3; border: solid #54776d; margin: 0; }
-    #actions { height: 4; }
-    .action-row { height: 2; }
-    #actions Button { height: 1; border: none; width: auto; min-width: 8; margin-right: 1; padding: 0 1; }
-    #ui-approve { color: #8cdbb7; text-style: bold; }
-    Screen.compact #overview { width: 26; }
-    Screen.compact #agent-strip { display: none; }
-    Screen.narrow #workbench { layout: vertical; }
-    Screen.narrow #overview { width: 1fr; height: 5; }
-    Screen.narrow #terminal { width: 1fr; height: 1fr; }
+    #terminal-actions { height: 1; }
+    #inspector { height: 1fr; border: solid #47595e; border-title-color: #a8b9bb; padding: 0 1; }
+    #chat { height: 2fr; min-height: 6; padding: 0 1; }
+    #feed { height: 1fr; min-height: 3; border: solid #47595e; border-title-color: #e1e8e8; padding: 0 1; }
+    #shortcuts { height: 1; padding: 0 2; color: #a8b9bb; }
+    #compose-row { height: 3; }
+    #composer { width: 1fr; height: 3; border: solid #607477; background: #1d2428; }
+    #composer:focus { border: solid #a8e4cc; }
+    #composer > .input--placeholder { color: #a8b9bb; }
+    .toolbar-button {
+        height: 1; border: none; width: auto; min-width: 0; margin-right: 1;
+        padding: 0 1; background: #303b40; color: #e1e8e8;
+    }
+    .toolbar-button:hover, .toolbar-button:focus { background: #485b60; color: #ffffff; }
+    .is-active { background: #364d46; color: #c2efdd; }
+    .primary-action, #ui-send {
+        background: #a8e4cc; color: #142820; text-style: bold;
+    }
+    .primary-action:hover, .primary-action:focus, #ui-send:hover, #ui-send:focus {
+        background: #d4f5e8; color: #142820;
+    }
+    #ui-send { width: 8; min-width: 8; height: 3; border: none; margin-left: 1; }
+    Screen.compact #overview { width: 19; }
     '''
     BINDINGS = [Binding(key,action,label,priority=True) for key,action,label in (
         ('f6','next_card','Next card'),('shift+f6','previous_card','Previous card'),
         ('f2','toggle_raw','Structured / raw'),('f3','zoom','Zoom'),('f4','composer','Input'),
+        ('f5','review_plan','Review plan'),
         ('escape','overview','Overview'),('ctrl+p','pause_run','Pause run'),
         ('ctrl+x','cancel_run','Cancel run'),('ctrl+c','interrupt','Clear input / cancel'),
         ('ctrl+pageup','older_log','Older log page'),('ctrl+pagedown','newer_log','Newer log page'),
         ('f7','follow_output','Follow output'),
+        ('f8','models','Model settings'),
+        ('f9','toggle_activity','Activity'),('f10','more_actions','More actions'),
         ('ctrl+q','close_terminal','Close safely'))]
 
     def __init__(self, backend):
@@ -134,8 +162,10 @@ class FlowApp(App):
         self.live = LiveState()
         self.selected = None
         self.zoomed = False
+        self.activity_open = False
         self.document = None
         self._details_document = None
+        self._run_notice_document = None
         self._cards = {}
         self._attention_key = None
         self._inspector_revision = None
@@ -149,42 +179,48 @@ class FlowApp(App):
         self._inspector_follow = True
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(f'CODEX FLOW   {self.backend.repo}'),id='heading')
-        yield Static('',id='pipeline',markup=False)
-        yield Static('',id='agent-strip',markup=False)
-        yield Static('Ask a question or describe a change. Use the buttons below to choose a project or review work.',id='attention',markup=False)
+        yield Static('', id='heading', markup=False)
+        with HorizontalScroll(id='toolbar'):
+            for identity, label in (
+                ('project', 'Project'), ('runs', 'Open run'), ('activity', 'Activity'),
+                ('models', 'Models'), ('more', 'More'),
+            ):
+                yield Button(label, id='ui-'+identity, classes='toolbar-button')
+        yield Static('', id='pipeline', markup=False)
+        yield Static('', id='attention', markup=False)
+        with Horizontal(id='next-actions'):
+            for identity, label in (
+                ('approve', 'Review plan'), ('details', 'View details'), ('resume', 'Retry / Resume'),
+                ('diff', 'View patch'), ('report', 'View report'),
+            ):
+                yield Button(label, id='ui-'+identity, classes='toolbar-button')
         with Horizontal(id='workbench'):
             with VerticalScroll(id='overview'):
                 yield Vertical(id='cards')
             with Vertical(id='terminal'):
                 with HorizontalScroll(id='terminal-actions'):
-                    yield Button('F2 Raw output',id='view-raw')
-                    yield Button('F3 Expand',id='view-zoom')
-                    yield Button('F7 Follow',id='view-follow')
+                    yield Button('Raw output', id='view-raw', classes='toolbar-button')
+                    yield Button('Expand', id='view-zoom', classes='toolbar-button')
+                    yield Button('Latest', id='view-follow', classes='toolbar-button')
                 yield RichLog(id='inspector',min_width=1,wrap=True,highlight=False,markup=False,max_lines=40000)
         with Vertical(id='chat'):
             yield RichLog(id='feed',min_width=1,wrap=True,highlight=False,markup=False,max_lines=1000)
-            yield HistoryInput(placeholder='Message the controller, or type /help…',id='composer')
-        with Vertical(id='actions'):
-            with HorizontalScroll(classes='action-row'):
-                for identity,label in [('project','Project'),('runs','Open run'),('approve','Review plan'),
-                                       ('resume','Retry / Resume'),('pause','Pause'),('cancel','Cancel')]:
-                    yield Button(label,id='ui-'+identity)
-            with HorizontalScroll(classes='action-row'):
-                for identity,label in [('diff','Patch'),('report','Report'),('decisions','Manual decision'),
-                                       ('revise','Configuration'),('details','Details'),('agents','Agents')]:
-                    yield Button(label,id='ui-'+identity)
-        yield Static('F6 agent · F4 chat · Esc split view · Ctrl+P pause · Ctrl+X cancel · /help',id='shortcuts',markup=False)
+            with Horizontal(id='compose-row'):
+                yield HistoryInput(placeholder='Ask a question or describe a change…', id='composer')
+                yield Button('Send', id='ui-send')
+        yield Static('Enter to send  ·  /model  ·  /permissions  ·  /help', id='shortcuts', markup=False)
 
     def _ui(self,*args):
         return getattr(self,'_main_screen',self.screen).query_one(*args)
 
     def on_mount(self):
         self._main_screen=self.screen
-        self._ui('#overview').border_title = 'Stages / agents'
+        self._ui('#overview').border_title = 'Stages'
         self._ui('#feed').border_title = 'Conversation'
         self._ui('#composer').border_title = 'Message'
-        self._notice('Describe the work here. Select a stage above to inspect its activity and output.')
+        self._notice('Questions get an answer here. Change requests start with a plan.')
+        self._update_activity_view()
+        self._refresh_status()
         self._resize_layout(self.size.width)
         self.backend.start()
         self._ui(Input).focus()
@@ -198,19 +234,30 @@ class FlowApp(App):
             self._resize_layout(event.size.width)
 
     def _resize_layout(self, width):
-        self._main_screen.set_class(width < 100, 'compact')
-        self._main_screen.set_class(width < 70, 'narrow')
+        self._main_screen.set_class(width < 80, 'compact')
 
     def on_input_submitted(self, event: Input.Submitted):
         if event.input.id!='composer': return
-        line = event.value.strip()
+        self._send_message(event.input)
+
+    def _send_message(self, composer):
+        line = composer.value.strip()
         if not line or self._close_future is not None: return
-        event.input.remember(line)
-        event.input.value = ''
+        composer.remember(line)
+        composer.clear()
         if line in ('/exit','/quit'):
             self.action_close_terminal()
             return
+        if line in ('/model', '/models'):
+            self.run_worker(self.action_models(), group='model-settings', exclusive=True)
+            return
+        if line == '/permissions':
+            self._run_ui_action('permissions')
+            return
         self._notice('You · ' + line)
+        if self.live.state == 'awaiting_approval' and line.casefold() in ('go', 'go ahead', 'review plan'):
+            self.action_review_plan()
+            return
         self._submit(line)
 
     def _submit(self,line):
@@ -245,21 +292,55 @@ class FlowApp(App):
             try: self.backend.submit_action(**result)
             except Exception as error: self._notice(str(error))
 
+    async def action_models(self):
+        from .ui_dialogs import ModelDialog
+
+        if self.screen is not self._main_screen or self._close_future is not None:
+            return
+        try:
+            settings = await asyncio.to_thread(self.backend.model_settings)
+        except (OSError, ValueError) as error:
+            self._notice(str(error))
+            return
+        if self.screen is self._main_screen:
+            self.push_screen(ModelDialog(*settings), self._ui_result)
+
+    def action_review_plan(self):
+        from .ui_dialogs import PlanDialog
+
+        if (self.screen is self._main_screen and self._close_future is None
+                and self.live.state == 'awaiting_approval' and self.live.plan_hash):
+            self.push_screen(PlanDialog(self.live.run_id, self.live.plan_hash, self.live.plan),
+                             self._ui_result)
+
     def on_button_pressed(self,event):
-        from .ui_dialogs import PlanDialog,ProjectDialog
         views = {'view-raw':self.action_toggle_raw,'view-zoom':self.action_zoom,'view-follow':self.action_follow_output}
         if event.button.id in views:
             views[event.button.id]()
             return
-        action=(event.button.id or '').removeprefix('ui-')
-        if action=='project': self.push_screen(ProjectDialog(self.backend.repo),self._ui_result)
+        self._run_ui_action((event.button.id or '').removeprefix('ui-'))
+
+    def _run_ui_action(self, action):
+        from .ui_dialogs import PermissionsDialog, ProjectDialog
+
+        if self._close_future is not None:
+            return
+        if action=='send':
+            composer = self._ui('#composer', HistoryInput)
+            composer.focus()
+            self._send_message(composer)
+        elif action=='activity': self.action_toggle_activity()
+        elif action=='more': self.action_more_actions()
+        elif action=='models': self.run_worker(self.action_models(), group='model-settings', exclusive=True)
+        elif action=='permissions':
+            self.push_screen(PermissionsDialog(self.backend.repo, getattr(self.backend, 'auto_approve', False)),
+                             self._ui_result)
+        elif action=='project': self.push_screen(ProjectDialog(self.backend.repo),self._ui_result)
         elif action=='revise': self.push_screen(ProjectDialog(self.backend.repo,action='revise',run_id=self.live.run_id),self._ui_result)
-        elif action=='approve':
-            if self.live.plan_hash:
-                self.push_screen(PlanDialog(self.live.run_id,self.live.plan_hash,self.live.plan),self._ui_result)
+        elif action=='approve': self.action_review_plan()
         elif action=='details':
-            if self.document is None: self.document = self._details_document
-            if self.document:
+            if self._details_document:
+                self.document = self._details_document
                 self.zoomed=True
                 self._inspector_revision=None
                 self._show_inspector()
@@ -274,9 +355,27 @@ class FlowApp(App):
             lines.append('\nNested Codex agents are currently disabled by verified worker controls. Future adapters must report parent/child identities; planned agents are not running processes.')
             self.document={'title':'Agents and provider support','text':'\n'.join(lines)}
             self.zoomed=True; self._inspector_revision=None; self._show_inspector()
-        else:
+        elif action in ('runs', 'resume', 'pause', 'cancel', 'diff', 'report', 'decisions'):
             values={} if action=='runs' else {'run_id':self.live.run_id}
             self._ui_result(dict(action=action,**values))
+
+    def action_more_actions(self):
+        from .ui_dialogs import ActionsDialog
+
+        if self.screen is not self._main_screen or self._close_future is not None:
+            return
+        run_id = self.live.run_id
+
+        def choose(action):
+            if action is None:
+                self.action_composer()
+            elif action in ('details', 'agents', 'permissions') or run_id == self.live.run_id:
+                self._run_ui_action(action)
+            else:
+                self._notice('The selected run changed. Open More again to choose an action.')
+                self.action_composer()
+
+        self.push_screen(ActionsDialog(run_id is not None, self._details_document is not None), choose)
 
     def _status(self,identity,text):
         text = safe_text(text)
@@ -292,9 +391,10 @@ class FlowApp(App):
                 self._notice(('Assistant · ' if kind == 'answer' else '') + event.get('message',''))
                 if event.get('attention'):
                     self.document = {'title':'Execution requires attention','text':event.get('message','')+
-                                     '\n\nInspect the current run. Retry / Resume reconciles ownership and limits; Cancel requests a safe stop.'}
+                                     '\n\nUse Retry / Resume to recover eligible work, or Cancel run to request a safe stop.'}
                     self._details_document = self.document
                     self._inspector_revision = None
+                    self._open_activity()
             elif kind == 'document':
                 self.document, self.zoomed = event, True
                 self._inspector_revision = None
@@ -304,12 +404,13 @@ class FlowApp(App):
                 self.push_screen(ChoiceDialog(event['action'],event['items'],event.get('run_id')),self._ui_result)
             elif kind == 'project':
                 self.live=LiveState()
-                self.document=None
                 self._details_document = None
+                self._run_notice_document = None
+                self.selected = None
+                self._selection_pinned = False
                 self._restore_split_view()
                 for widget in self._cards.values(): await widget.remove()
-                self._cards.clear(); self.selected=None
-                self._selection_pinned = False
+                self._cards.clear()
             else:
                 previous = self.live.run_id
                 self.live.consume(event)
@@ -317,12 +418,13 @@ class FlowApp(App):
                     self.document['text'] = (self.document['text'] + f'\n--- live {event.get("stream","output")} ---\n' + safe_text(event.get('text','')))[-32768:]
                     self.document['revision'] = self.document.get('revision',0)+1
                 if kind == 'run' and previous and previous != self.live.run_id:
-                    for widget in self._cards.values(): await widget.remove()
-                    self._cards.clear()
                     self.selected = None
                     self._selection_pinned = False
                     self._details_document = None
+                    self._run_notice_document = None
                     self._restore_split_view()
+                    for widget in self._cards.values(): await widget.remove()
+                    self._cards.clear()
         if not self._main_screen.query('#cards'): return
         grid = self._ui('#cards',Vertical)
         for card in self.live.ordered_cards():
@@ -347,9 +449,6 @@ class FlowApp(App):
         for key,widget in self._cards.items(): widget.set_class(key == self.selected,'selected')
         if not self._main_screen.query('#heading'): return
         self._refresh_status()
-        for action in ('approve','resume','pause','cancel','diff','report','decisions','revise'):
-            button=self._ui('#ui-'+action,Button)
-            button.disabled=(not self.live.plan_hash or self.live.state!='awaiting_approval') if action=='approve' else self.live.run_id is None
         self._refresh_inspector()
         self._reflow_chat()
         if self._close_future is not None and self._close_future.done():
@@ -361,26 +460,34 @@ class FlowApp(App):
             self.exit(0)
 
     def _refresh_status(self):
-        self._status('#heading',f'CODEX FLOW   {self.backend.repo}   {self.live.state.upper()}')
-        active = [TITLES.get(c.stage,c.stage) + ' · ' + c.task_id for c in self.live.cards.values() if c.state == 'running']
-        self._status('#pipeline', 'Active: ' + (' | '.join(active) or 'Waiting for work') +
-                     (f'   ·   Run {self.live.run_id}' if self.live.run_id else ''))
-        agents = [c for c in self.live.cards.values() if c.agent_id]
-        children = [c for c in agents if c.parent_agent_id not in ('','controller')]
-        self._status('#agent-strip',f'{len(agents)} reported agents · {len(children)} child agents · Select a stage to inspect its session')
         state, message = self.live.state, None
+        repo = self.backend.repo
+        self._status('#heading', f'Codex Flow  /  {repo.name or repo}')
+        self._ui('#heading').tooltip = safe_text(str(repo))
+        active = [TITLES.get(c.stage,c.stage) for c in self.live.cards.values() if c.state == 'running']
+        status = state.replace('_', ' ').capitalize()
+        if active and state in ('idle', 'running'):
+            status = 'Active · ' + ', '.join(dict.fromkeys(active))
+        elif state == 'idle' and self.live.run_id is None:
+            status = 'Ready'
+        if getattr(self.backend, 'auto_approve', False):
+            status += '  ·  Auto-approve on'
+        self._status('#pipeline', status + (f'  ·  Run {self.live.run_id}' if self.live.run_id else ''))
+        actions = []
         if state == 'awaiting_approval':
-            message = 'PLAN READY · Review the proposed tasks, file scopes, and checks.\nChoose Review plan below. Approval starts work only for that exact plan.'
+            message = 'Review the plan’s scope and checks before approval.'
+            if self.live.plan_hash: actions.append('approve')
         elif state in ('needs_attention','failed'):
-            message = f'ATTENTION · {self.live.attention}\nChoose Details to inspect the underlying cause before retrying. Manual decisions apply only to criterion evidence or review findings.'
+            message = self.live.attention or 'The run needs your attention.'
+            actions.extend(('details', 'resume'))
             attention = next((e for e in reversed(self.live.run.events) if e.get('type') == 'needs_attention'),{})
             if attention.get('reason') == 'planning-failed' and attention.get('category') == 'LockBusy':
-                message = 'WAITING FOR MODEL CAPACITY · Planning has not produced a plan.\nChoose Retry / Resume. Active or unverified workers keep their slots; confirmed stopped jobs are recovered safely.'
+                message = 'Planning is waiting for a model slot. Retry when capacity is available.'
             elif not self.live.plan and (attention.get('reason') == 'invalid-output' or
                     (attention.get('reason') == 'planning-failed' and str(attention.get('detail','')).startswith('invalid-output'))):
-                message = 'PLAN FORMAT REJECTED · No validated plan is ready for approval.\nChoose Details or inspect the Planning card, then Retry / Resume. Manual decisions cannot approve invalid output.'
+                message = 'The planning output failed validation. View the details before retrying.'
             elif not self.live.plan:
-                message = f'PLANNING NEEDS ATTENTION · {self.live.attention}\nChoose Details and resolve the reported cause. No plan is ready for approval; manual decisions do not apply.'
+                message = self.live.attention or 'Planning stopped. View the details before retrying.'
             spawned={e.get('attempt_id') for e in self.live.run.events if e.get('type')=='worker_spawned'}
             finished={e.get('attempt_id') for e in self.live.run.events if e.get('type')=='attempt_finished'}
             for card in self.live.cards.values():
@@ -388,19 +495,28 @@ class FlowApp(App):
                     card.state, card.message = 'blocked', 'Stopped at a run attention boundary'
                     card.revision += 1
         elif state == 'completed':
-            message = 'CANDIDATE READY · Choose Patch and Report to review the result.\nThe candidate remains in its managed worktree.'
-        elif state == 'paused': message = 'PAUSED · Choose Retry / Resume to continue the approved run.'
-        elif state == 'cancelling': message = 'CANCEL REQUESTED · Waiting for owned processes to stop.'
-        elif state == 'cancelled': message = 'CANCELLED · Owned process stop confirmed by the controller.'
+            message = 'Changes are ready to review in the managed worktree.'
+            actions.extend(('diff', 'report'))
+        elif state == 'paused':
+            message = 'Resume when you’re ready to continue the approved run.'
+            actions.append('resume')
+        elif state == 'cancelling': message = 'Waiting for the run’s processes to stop.'
+        elif state == 'cancelled': message = 'The controller confirmed that the run stopped.'
+        if not actions and self._details_document and state in ('idle', 'running'):
+            actions.append('details')
         key = (self.live.run_id,state,self.live.plan_hash,self.live.attention)
-        if message: self._status('#attention',message)
-        elif self.live.run_id:
-            self._status('#attention','Workers are read-only here. Pause and cancel apply to the whole run.')
-        else:
-            self._status('#attention','Ask a question or describe a change. Review the plan before execution starts.')
-        self._ui('#attention').display = state not in ('idle','running')
+        self._status('#attention', message or '')
+        self._ui('#attention').display = bool(message)
+        self._ui('#next-actions').display = bool(actions)
+        for action in ('approve', 'details', 'resume', 'diff', 'report'):
+            button = self._ui('#ui-'+action, Button)
+            button.display = action in actions
+            button.set_class(bool(actions) and action == actions[0], 'primary-action')
         if key != self._attention_key:
             self._attention_key = key
+            if self._run_notice_document is not None and self.document is self._run_notice_document:
+                self.document = self._inspector_revision = None
+            self._run_notice_document = None
             if state in ('awaiting_approval','needs_attention','failed','completed'):
                 self._notice(message or state)
                 if state == 'awaiting_approval':
@@ -408,10 +524,13 @@ class FlowApp(App):
                 elif state in ('needs_attention','failed'):
                     events = [e for e in self.live.run.events if e.get('type') in ('needs_attention','review_recorded','checks_recorded','attempt_finished')][-6:]
                     self.document = {'title':'Decision details','text':json.dumps(events,indent=2,ensure_ascii=False)}
+                    self._details_document = self.document
                 else:
                     self.document = {'title':'Candidate review','text':f'Candidate fingerprint: {self.live.candidate}\nChoose Patch and Report to inspect the final artifacts.'}
-                self._details_document = self.document
+                self._run_notice_document = self.document
                 self._inspector_revision = None
+                if state in ('needs_attention', 'failed'):
+                    self._open_activity()
 
     def select_card(self, key):
         if key not in self.live.cards: return
@@ -426,6 +545,7 @@ class FlowApp(App):
         if len(self.screen_stack)>1: return
         keys = [card.key for card in self.live.ordered_cards()]
         if keys:
+            self._open_activity()
             index = keys.index(self.selected) if self.selected in keys else 0
             self.select_card(keys[(index + offset) % len(keys)])
 
@@ -435,6 +555,7 @@ class FlowApp(App):
     def action_toggle_raw(self):
         if len(self.screen_stack)>1: return
         if self.selected not in self.live.cards: return
+        self._open_activity()
         card = self.live.cards[self.selected]
         card.raw_mode = not card.raw_mode
         card.revision += 1
@@ -468,13 +589,30 @@ class FlowApp(App):
     def action_newer_log(self): self._page_log(1)
 
     def _show_inspector(self):
-        self._ui('#overview').display = False
-        self._ui('#inspector').display = True
-        self._ui('#view-zoom',Button).label = 'F3 Split view'
+        self._open_activity()
         self._refresh_inspector()
+
+    def _open_activity(self):
+        self.activity_open = True
+        self._update_activity_view()
+
+    def _update_activity_view(self):
+        self._ui('#workbench').display = self.activity_open
+        self._ui('#overview').display = self.activity_open and not self.zoomed
+        button = self._ui('#ui-activity', Button)
+        button.tooltip = 'Hide worker activity (F9)' if self.activity_open else 'Show worker activity (F9)'
+        button.set_class(self.activity_open, 'is-active')
+        self._ui('#view-zoom', Button).label = 'Stages' if self.zoomed else 'Expand'
+
+    def action_toggle_activity(self):
+        if self.screen is not self._main_screen: return
+        self.activity_open = not self.activity_open
+        self._update_activity_view()
+        if not self.activity_open: self.action_composer()
 
     def action_follow_output(self):
         if len(self.screen_stack)>1: return
+        self._open_activity()
         self._ui('#inspector',RichLog).scroll_end(animate=False)
 
     def _refresh_inspector(self):
@@ -494,10 +632,10 @@ class FlowApp(App):
                 ('\n'.join(card.milestones) or 'No activity reported yet.'))
         card = self.live.cards.get(self.selected)
         toggle = self._ui('#view-raw',Button)
-        label = 'F2 Activity' if card and card.raw_mode else 'F2 Raw output'
+        label = 'Summary' if card and card.raw_mode else 'Raw output'
         if str(toggle.label) != label: toggle.label = label
         toggle.disabled = card is None
-        subtitle = 'Read-only · latest' if log.is_vertical_scroll_end else 'Read-only · scrollback · F7 latest'
+        subtitle = 'Read-only' if log.is_vertical_scroll_end else 'Scrollback · F7 latest'
         if str(log.border_subtitle) != subtitle: log.border_subtitle = subtitle
         if revision == self._inspector_revision:
             self._inspector_follow = log.is_vertical_scroll_end
@@ -523,10 +661,12 @@ class FlowApp(App):
     def _restore_split_view(self):
         """Reset the background view without dismissing a run-bound decision form."""
         self.zoomed, self.document = False, None
-        self._ui('#overview').display = True
-        self._ui('#inspector').display = True
-        self._ui('#view-zoom',Button).label = 'F3 Expand'
+        self._update_activity_view()
         self._inspector_revision = None
+        log = self._ui('#inspector', RichLog)
+        log.clear()
+        log.border_title = 'Activity'
+        log.border_subtitle = ''
         self._refresh_inspector()
 
     def action_composer(self):

@@ -68,11 +68,104 @@ class StubBackend:
 
 
 class UITest(unittest.IsolatedAsyncioTestCase):
+    async def test_model_settings_open_and_submit_from_the_terminal(self):
+        from textual.widgets import Input, Select
+        from codex_flow.backend import FlowBackend
+        from codex_flow.tui import FlowApp
+        from codex_flow.ui_dialogs import ModelDialog
+
+        backend = FlowBackend(Path.cwd())
+        app = FlowApp(backend)
+        async with app.run_test(size=(60, 24)) as pilot:
+            app._ui(Input).value = '/model'
+            await pilot.press('enter')
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ModelDialog)
+            app.screen.query_one('#model-id', Input).value = 'chat-example'
+            app.screen.query_one('#model-effort', Select).value = 'medium'
+            await pilot.pause()
+            self.assertTrue(await pilot.click('#apply-model'))
+            await pilot.pause()
+            self.assertEqual(backend.model_settings()[2], ('chat-example', 'medium'))
+
+            self.assertTrue(await pilot.click('#ui-models'))
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            app.screen.query_one('#model-role', Select).value = 'implementation'
+            app.screen.query_one('#model-tier', Select).value = 'strong'
+            await pilot.pause()
+            app.screen.query_one('#model-id', Input).value = 'worker-example'
+            app.screen.query_one('#model-effort', Select).value = 'high'
+            self.assertTrue(await pilot.click('#apply-model'))
+            await pilot.pause()
+            self.assertEqual(backend.model_settings()[1]['implementation'].strong[0].model,
+                             'worker-example')
+        await asyncio.wrap_future(backend.close())
+
+    async def test_permissions_slash_command_submits_selected_mode(self):
+        from textual.widgets import Input
+        from codex_flow.tui import FlowApp
+        from codex_flow.ui_dialogs import PermissionsDialog
+
+        backend = StubBackend()
+        backend.auto_approve = False
+        app = FlowApp(backend)
+        async with app.run_test(size=(60, 24)) as pilot:
+            app._ui(Input).value = '/permissions'
+            await pilot.press('enter')
+            self.assertIsInstance(app.screen, PermissionsDialog)
+            self.assertTrue(await pilot.click('#auto-approve'))
+            await pilot.pause()
+            self.assertEqual(backend.inputs, [{'action':'permissions','repo':backend.repo,
+                                               'mode':'auto-approve'}])
+            app._ui(Input).value = 'draft'
+            self.assertTrue(await pilot.click('#ui-more'))
+            await pilot.pause()
+            self.assertTrue(await pilot.click('#menu-permissions'))
+            self.assertIsInstance(app.screen, PermissionsDialog)
+            await pilot.press('escape')
+            self.assertEqual(app._ui(Input).value, 'draft')
+
+    async def test_go_reviews_pending_plan_without_submitting_chat_or_approval(self):
+        from codex_flow.tui import FlowApp, HistoryInput
+        from codex_flow.ui_dialogs import PlanDialog
+
+        backend = StubBackend()
+        app = FlowApp(backend)
+        async with app.run_test(size=(80, 24)) as pilot:
+            composer = app._ui(HistoryInput)
+            composer.value = 'go'
+            await pilot.press('enter')
+            self.assertEqual(backend.inputs, ['go'])
+            backend.events.append({'type':'run','run':SimpleNamespace(run_id='pending',version=1,events=(
+                {'type':'plan_ready','approval_hash':'pending-hash','plan':{'tasks':[]}},))})
+            await pilot.pause(.2)
+            composer.value = 'Go ahead'
+            await pilot.press('enter')
+            self.assertIsInstance(app.screen, PlanDialog)
+            self.assertEqual(app.screen.plan_hash, 'pending-hash')
+            await pilot.click('#back')
+            await pilot.pause()
+            await pilot.press('f5')
+            self.assertIsInstance(app.screen, PlanDialog)
+            self.assertEqual(backend.inputs, ['go'])
+            await pilot.click('#confirm-plan')
+            await pilot.pause()
+            self.assertEqual(backend.inputs[-1], {'action':'approve','run_id':'pending','plan_hash':'pending-hash'})
+            backend.events.append({'type':'run','run':SimpleNamespace(run_id='pending',version=2,events=(
+                {'type':'running'},))})
+            await pilot.pause(.2)
+            self.assertIsNone(app.document)
+            self.assertFalse(app._ui('#ui-approve').display)
+            self.assertFalse(app._ui('#ui-details').display)
+
     async def test_split_view_routes_each_stage_and_child_output_without_losing_chat(self):
         from codex_flow.tui import FlowApp, HistoryInput
         from textual.widgets import RichLog
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(120,40)) as pilot:
+            await pilot.click('#ui-activity')
             app._ui(HistoryInput).value = 'keep this draft'
             for stage in ('planning','implementation','checks','repair','review','integration','deployment'):
                 tags = dict(stage=stage, task_id='work', provider='codex', agent_id=stage+'-parent',
@@ -109,11 +202,13 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         from codex_flow.tui import FlowApp, HistoryInput
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(150,50)) as pilot:
+            self.assertFalse(app._ui('#workbench').display)
+            await pilot.click('#ui-activity')
             app._ui(HistoryInput).value = 'draft after resize'
-            for width,height in ((120,40),(80,24),(60,32),(150,50)):
+            for width,height in ((120,40),(80,24),(60,24),(150,50)):
                 await pilot.resize_terminal(width,height)
                 await pilot.pause(.2)
-                for identity in ('#composer','#feed','#inspector','#overview','#ui-project','#ui-approve'):
+                for identity in ('#composer','#feed','#inspector','#overview','#ui-project','#ui-send','#ui-more'):
                     region = app._ui(identity).region
                     self.assertGreater(region.height,0,identity)
                     self.assertGreaterEqual(region.y,0,identity)
@@ -127,12 +222,19 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.click('#view-zoom')
             self.assertTrue(app._ui('#overview').display)
             self.assertEqual(app._ui(HistoryInput).value,'draft after resize')
+            await pilot.click('#ui-activity')
+            self.assertFalse(app._ui('#workbench').display)
+            await pilot.click('#ui-send')
+            self.assertEqual(backend.inputs, ['draft after resize'])
+            await pilot.press('up')
+            self.assertEqual(app._ui(HistoryInput).value, 'draft after resize')
 
     async def test_resize_reflows_existing_chat_and_worker_output(self):
         from codex_flow.tui import FlowApp
         from textual.widgets import RichLog
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(150,45)) as pilot:
+            await pilot.press('f9')
             text = 'Long output should remain readable as the terminal becomes narrower. ' * 4
             backend.events.extend([
                 {'type':'stage','stage':'review','task_id':'code','state':'running'},
@@ -170,10 +272,16 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                                                                      events=({'type':'running'},))})
             await pilot.pause(.2)
             for action in ('resume','pause','cancel','diff','report','decisions'):
-                await pilot.click('#ui-'+action)
+                self.assertTrue(await pilot.click('#ui-more'))
+                await pilot.pause()
+                self.assertTrue(await pilot.click('#menu-'+action), action)
+                await pilot.pause()
                 self.assertEqual(backend.inputs[-1],{'action':action,'run_id':'attached'})
             count = len(backend.inputs)
-            await pilot.click('#ui-agents')
+            await pilot.press('f10')
+            await pilot.pause()
+            self.assertTrue(await pilot.click('#menu-agents'))
+            await pilot.pause()
             self.assertIn('execution unavailable',app.document['text'])
             self.assertEqual(len(backend.inputs),count)
 
@@ -182,6 +290,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import RichLog
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(100,36)) as pilot:
+            await pilot.click('#ui-activity')
             tags = dict(stage='implementation',task_id='stream')
             backend.events.extend([dict(tags,type='stage',state='running'),
                                    dict(tags,type='output',text='\n'.join(f'line {n}' for n in range(100))+'\n')])
@@ -241,7 +350,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.screen.plan_hash,'old-hash')
             self.assertIsNone(app.document)
             self.assertEqual(app.live.run_id,'new')
-            self.assertTrue(app._ui('#overview').display)
+            self.assertFalse(app._ui('#workbench').display)
             self.assertEqual(backend.inputs,[])
 
     async def test_default_stages_and_click_approval_preserve_draft(self):
@@ -256,6 +365,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                 {'type':'plan_ready','approval_hash':'displayed-hash','plan':{'tasks':[{'id':'edit','description':'Edit one file','write_scopes':['file.txt']}]}},))})
             await pilot.pause(.2)
             self.assertFalse(app.zoomed)
+            self.assertTrue(app._ui('#ui-approve').display)
             await pilot.click('#ui-approve')
             await pilot.pause(.2)
             self.assertIsInstance(app.screen,PlanDialog)
