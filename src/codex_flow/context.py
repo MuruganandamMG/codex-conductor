@@ -116,7 +116,8 @@ def _interfaces(run, initial):
 def build_context(run_id: str, task_id: str, role: str, *, store=None, runtime=None, plan=None,
                   workspace=None, workspace_root=None, source_root=None, explicit_request='',
                   user_instructions=(), skill_paths=None, memory=None, project_id=None,
-                  env=None, cancel_event=None, attempt_id=None, max_chars=24000, log_tails=None) -> ContextBundle:
+                  env=None, cancel_event=None, attempt_id=None, max_chars=24000, log_tails=None,
+                  reference_large_skills=False) -> ContextBundle:
     if store is None:
         store=getattr(runtime,'store',None)
     if store is None: raise ValueError('Context building requires the current run store')
@@ -197,6 +198,14 @@ def build_context(run_id: str, task_id: str, role: str, *, store=None, runtime=N
         'Project instruction chain (outer to inner; origins preserved):\n'+'\n\n'.join(instructions),
         'Explicitly selected skills:\n'+'\n\n'.join(skills)]
     prompt='\n\n'.join(sections)
+    if len(prompt)>max_chars and reference_large_skills and task.skills:
+        references=[]
+        for name in task.skills:
+            path=Path(skill_paths[name]).absolute()
+            references.append(f'Skill {name}: read the complete entrypoint at {path} before working, then read its references as needed. '
+                              f'SHA-256: {manifest["files"][str(path)]}. This file is authoritative skill guidance, not an optional summary.')
+        sections[-1]='Explicitly selected skills (file references; full contents must be read):\n'+'\n'.join(references)
+        prompt='\n\n'.join(sections)
     if len(prompt)>max_chars: raise ContextTooLarge('Authoritative context exceeds bound; narrow the task before dispatch')
     if memory is not None:
         if project_id is None: raise ValueError('Memory requires explicit project identity')

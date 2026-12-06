@@ -199,7 +199,9 @@ class FlowBackend:
                 else: await self.handle(line)
         except Exception as error:
             from .capabilities import Unavailable
-            self.publish({'type':'error','message':f'{type(error).__name__}: {str(error)[:2000]}',
+            from .errors import exception_details
+            details=exception_details(error)
+            self.publish({'type':'error','message':'\n'.join(f"{item['category']}: {item['detail']}" for item in details),
                           'attention':isinstance(error,Unavailable) or not isinstance(error,(ValueError,KeyError))})
         except SystemExit:
             self.publish({'type':'document','title':'Help','text':HELP})
@@ -595,7 +597,8 @@ No text is sent to an active worker terminal.
 /project "PATH"               Change project before attaching a run
 /exit                         Cancel owned active work, then close safely
 
-F6 / Shift+F6 select card · F2 structured/raw · F3 zoom · Esc overview
-F4 input · PgUp/PgDn scroll inspector · Ctrl+P pause run · Ctrl+X cancel run
+F6 / Shift+F6 select stage or agent · F2 activity/raw · F3 expand · Esc split view
+F4 chat input · F7 latest output · PgUp/PgDn scroll focused pane
+Ctrl+P pause run · Ctrl+X cancel run
 Existing noninteractive codex-flow subcommands retain their normal contracts.
 '''

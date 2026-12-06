@@ -1,0 +1,58 @@
+C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\tempfile.py:940: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\MURUGA~1\\AppData\\Local\\Temp\\tmpv7ihk6zz'>
+  _warnings.warn(warn_message, ResourceWarning)
+Executing <Task pending name='Task-496' coro=<UITest.test_default_stages_and_click_approval_preserve_draft() running at D:\CLI-Main\tests\test_live_ui.py:183> wait_for=<Future pending cb=[Task.task_wakeup()] created at C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\base_events.py:448> cb=[_run_until_complete_cb() at C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\base_events.py:181] created at C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\runners.py:100> took 0.156 seconds
+Executing <Task pending name='Task-3686' coro=<RuntimeControlTest.test_cancel_during_native_check_stops_before_delayed_effect() running at D:\CLI-Main\tests\test_runtime_controls.py:45> wait_for=<Future pending cb=[Task.task_wakeup()] created at C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\base_events.py:448> cb=[_run_until_complete_cb() at C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\base_events.py:181] created at C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\runners.py:100> took 1.359 seconds
+Executing <Task finished name='Task-3687' coro=<Runtime._checks() done, defined at D:\CLI-Main\src\codex_flow\runtime.py:252> exception=RuntimeUnavailable('Checks interrupted by user control') created at C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\tasks.py:420> took 0.782 seconds
+======================================================================
+ERROR: test_native_pass_and_actual_scrubbed_logs_reach_review (test_review_handoff.ReviewHandoffTests.test_native_pass_and_actual_scrubbed_logs_reach_review)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\base_events.py", line 691, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\tests\test_review_handoff.py", line 72, in test_native_pass_and_actual_scrubbed_logs_reach_review
+    review = await self.review()
+             ^^^^^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\tests\test_review_handoff.py", line 68, in review
+    return await self.runtime._review(self.run.run_id, self.task, self.workspace, self.plan)
+1000-node synthetic scheduling: 50.219s
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\src\codex_flow\runtime.py", line 304, in _review
+    context=await self._context(run_id,task,'review',workspace,plan,spec,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\src\codex_flow\runtime.py", line 247, in _context
+    env=self.env,attempt_id=spec.attempt_id,reference_large_skills='shell' in spec.required_tools)
+                                                                              ^^^^^^^^^^^^^^^^^^^
+AttributeError: 'types.SimpleNamespace' object has no attribute 'required_tools'
+
+======================================================================
+ERROR: test_repeated_long_secret_cannot_leak_after_excerpt_redaction (test_review_handoff.ReviewHandoffTests.test_repeated_long_secret_cannot_leak_after_excerpt_redaction)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Muruganandam\.codex-flow\python-runtime\Lib\asyncio\base_events.py", line 691, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\tests\test_review_handoff.py", line 93, in test_repeated_long_secret_cannot_leak_after_excerpt_redaction
+    self.assertTrue((await self.review()).accepted)
+                     ^^^^^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\tests\test_review_handoff.py", line 68, in review
+    return await self.runtime._review(self.run.run_id, self.task, self.workspace, self.plan)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\src\codex_flow\runtime.py", line 304, in _review
+    context=await self._context(run_id,task,'review',workspace,plan,spec,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\CLI-Main\src\codex_flow\runtime.py", line 247, in _context
+    env=self.env,attempt_id=spec.attempt_id,reference_large_skills='shell' in spec.required_tools)
+                                                                              ^^^^^^^^^^^^^^^^^^^
+AttributeError: 'types.SimpleNamespace' object has no attribute 'required_tools'
+
+----------------------------------------------------------------------
+Ran 292 tests in 739.105s
+
+FAILED (errors=2, skipped=1)

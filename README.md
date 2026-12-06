@@ -76,7 +76,7 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 
 ## The terminal
 
-<img src="docs/images/codex-conductor-terminal.svg" alt="Illustrative Textual terminal showing stage cards above a persistent input bar." width="100%" />
+<img src="docs/images/codex-conductor-terminal.svg" alt="Textual interface with a stage and agent sidebar, live worker inspector, and separate conversation and message area below." width="100%" />
 
 *Rendered from the Textual interface with illustrative sample data; not a live execution recording.*
 
@@ -95,18 +95,23 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 | **Details** | Inspect the reported failure or decision details when needed. |
 | **Agents** | Inspect reported provider, agent, and parent identities. |
 
-The selected run, plan hash, and candidate travel with the UI action automatically. Browsing folders, reviewing a plan, or inspecting a report does not start writable work. Notices preserve the overview and your draft; expand a card explicitly when you want a larger inspector. On smaller terminals, scroll the stage area or toolbar to reach additional cards and controls.
+The stage and agent list sits beside the selected worker's live activity. Select a row to inspect its command, file, checks, and reported agent/parent identities; **Raw output** shows the process stream. Reported children appear beneath their parent within each stage. The conversation and its message input remain below the worker area, including while inspecting a report or expanding output. Run controls and review controls occupy separate rows.
+
+The selected run, plan hash, and candidate travel with the UI action automatically. Browsing folders, reviewing a plan, or inspecting a report does not start writable work. Updates preserve your draft and scrollback. The initial selection follows active work until you choose a stage. On smaller terminals, scroll the stage list or toolbar to reach additional controls; below 70 columns, the list stacks above the inspector. Existing messages rewrap when resized.
+
+The same inspector handles planning, execution, checks, repair, review, and integration. Additional stages such as deployment appear only when reported by the event source; Flow does not currently implement a deployment executor. Agent rows describe observations, not enabled provider capabilities.
 
 ### Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
 | **↑ / ↓** | Recall previous input; return to your unfinished draft after the newest entry |
-| **F6 / Shift+F6** | Select the next / previous card |
+| **F6 / Shift+F6** | Select the next / previous stage or agent |
 | **F2** | Toggle structured status and raw output |
-| **F3 / Esc** | Expand a card / return to the overview |
+| **F3 / Esc** | Expand the inspector / return to the split view |
 | **F4** | Focus the input bar |
-| **Page Up / Down** | Scroll the expanded inspector |
+| **F7** | Return the inspector to its latest output |
+| **Page Up / Down** | Scroll the focused inspector or conversation |
 | **Ctrl+Page Up / Down** | Load older / newer retained log pages |
 | **Ctrl+P / Ctrl+X** | Request a run-wide pause / cancellation |
 

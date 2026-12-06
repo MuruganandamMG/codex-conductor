@@ -47,6 +47,18 @@ class ContextTest(unittest.TestCase):
         self.assertNotIn('User: preserve bytes.', str(manifest))
         self.assertEqual(bundle.env['TOKEN'], 'secret-sentinel')
 
+    def test_large_skill_reference_preserves_complete_file_hash_and_bound(self):
+        from codex_flow.context import ContextTooLarge
+        self.skill.write_text('Skill guidance. '*2400,encoding='utf-8')
+        with self.assertRaises(ContextTooLarge): self.build()
+        bundle=self.build(reference_large_skills=True)
+        self.assertLessEqual(len(bundle.prompt),24000)
+        self.assertIn('read the complete entrypoint',bundle.prompt)
+        self.assertIn(str(self.skill),bundle.prompt)
+        self.assertIn('User: preserve bytes.',bundle.prompt)
+        self.skill.write_text('Changed guidance',encoding='utf-8')
+        with self.assertRaises(StaleContext): context_manifest(self.store,self.run.run_id,'a',validate=True)
+
     def test_changed_instruction_skill_and_source_invalidate_before_resume(self):
         self.build()
         manifest = context_manifest(self.store, self.run.run_id, 'a')

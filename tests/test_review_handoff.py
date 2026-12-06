@@ -39,7 +39,7 @@ class ReviewHandoffTests(unittest.IsolatedAsyncioTestCase):
                                       env={**os.environ, 'EXAMPLE_SECRET': 'private-value'})
         self.runtime._append(self.run.run_id, {'type': 'running'})
         self.runtime._selection = AsyncMock(return_value=(None, None))
-        self.runtime._spec = lambda *args, **kwargs: SimpleNamespace(attempt_id='review-fixture')
+        self.runtime._spec = lambda *args, **kwargs: SimpleNamespace(attempt_id='review-fixture', required_tools=())
         self.prompts = []
 
         async def inspect(run_id, task_id, spec, context):

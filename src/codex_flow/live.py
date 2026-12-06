@@ -14,7 +14,10 @@ def safe_text(value):
 
 TITLES = {'planning': 'Planning', 'implementation': 'Worker', 'repair': 'Debugging / Repair',
           'checks': 'Debugging / Checks', 'review': 'Review', 'integration': 'Integration',
-          'conversation': 'Conversation'}
+          'conversation': 'Conversation', 'deployment': 'Deployment', 'deploy': 'Deployment'}
+
+STAGE_ORDER = ('conversation', 'planning', 'implementation', 'checks', 'repair', 'review',
+               'integration', 'deployment', 'deploy')
 
 
 @dataclass
@@ -49,7 +52,8 @@ class Card:
                 f'Command: {self.command}' if self.command else f'Worktree: {self.cwd or "—"}',
                 f'File: {self.file or "—"}',
                 f'Checks: {counts["passed"]} passed · {counts["failed"]} failed · {counts["running"]} running',
-                f'Repair iteration: {len(self.attempts)}' if self.stage == 'repair' else f'Attempt: {self.attempt_id or "—"}']
+                f'Repair iteration: {len(self.attempts)}' if self.stage == 'repair' else f'Attempt: {self.attempt_id or "—"}',
+                f'Agent: {self.agent_id or "not reported"} · Parent: {self.parent_agent_id or "not reported"}']
 
     def preview(self):
         if self.raw_mode:
@@ -69,6 +73,27 @@ class LiveState:
         self.run = None
         self.revision = 0
         self.ensure_stages()
+
+    def ordered_cards(self):
+        """Keep stage order stable and place reported children under their parent."""
+        ordered, seen = [], set()
+        cards = sorted(self.cards.values(), key=lambda card: (
+            STAGE_ORDER.index(card.stage) if card.stage in STAGE_ORDER else len(STAGE_ORDER)))
+
+        def visit(card):
+            if card.key in seen: return
+            seen.add(card.key)
+            ordered.append(card)
+            if card.agent_id:
+                for child in cards:
+                    if child.stage == card.stage and child.parent_agent_id == card.agent_id:
+                        visit(child)
+
+        identities = {(card.stage,card.agent_id) for card in cards if card.agent_id}
+        for card in cards:
+            if (card.stage,card.parent_agent_id) not in identities: visit(card)
+        for card in cards: visit(card)  # Orphans and malformed cycles remain inspectable.
+        return ordered
 
     def ensure_stages(self):
         for stage in ('planning','implementation','checks','repair','review','integration'):
@@ -129,11 +154,11 @@ class LiveState:
         if identity:
             card.attempt_id = identity
             card.attempts.add(identity)
+        for name in ('state', 'message', 'file', 'cwd','provider','agent_id','parent_agent_id'):
+            if name in event: setattr(card, name, safe_text(event[name])[:2000])
         if event['type'] == 'output':
             card.raw.append(safe_text(event.get('text', ''))[:8192])
             return
-        for name in ('state', 'message', 'file', 'cwd','provider','agent_id','parent_agent_id'):
-            if name in event: setattr(card, name, safe_text(event[name])[:2000])
         if 'command' in event:
             command = event['command']
             card.command = safe_text(' '.join(str(part) for part in command) if isinstance(command, list) else command)[:2000]

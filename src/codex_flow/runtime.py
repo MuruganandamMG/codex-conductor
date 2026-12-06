@@ -244,7 +244,7 @@ class Runtime:
         run=self.store.read_run(run_id)
         bundle=build_context(run_id,task.id,role,store=self.store,plan=plan,workspace=workspace,
                              explicit_request=run.request_ref,skill_paths=self._skills(task,run.config.repo),
-                             env=self.env,attempt_id=spec.attempt_id)
+                             env=self.env,attempt_id=spec.attempt_id,reference_large_skills='shell' in spec.required_tools)
         prompt=bundle.prompt+'\n\n'+extra
         if len(prompt)>32000: raise RuntimeUnavailable('Runtime handoff exceeds bound')
         return replace(bundle,prompt=prompt)
@@ -523,8 +523,11 @@ class Runtime:
                 async with asyncio.TaskGroup() as batch:
                     for identity in ready: batch.create_task(self._leaf(run_id,identity))
         except (RuntimeUnavailable,Unavailable,ValueError,RuntimeError,ExceptionGroup) as error:
+            from .errors import exception_details
+            details=exception_details(error)
             if run_state(self.store.read_run(run_id)) not in ('cancelled','paused','needs_attention'):
-                self._append(run_id,{'type':'needs_attention','reason':type(error).__name__,'detail':str(error)[:1000]})
+                self._append(run_id,{'type':'needs_attention','reason':details[0]['category'],
+                                     'detail':details[0]['detail'],'errors':details})
             raise
 
     async def resume_manual(self,run_id,task_id=None):

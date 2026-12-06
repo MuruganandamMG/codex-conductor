@@ -68,6 +68,182 @@ class StubBackend:
 
 
 class UITest(unittest.IsolatedAsyncioTestCase):
+    async def test_split_view_routes_each_stage_and_child_output_without_losing_chat(self):
+        from codex_flow.tui import FlowApp, HistoryInput
+        from textual.widgets import RichLog
+        backend = StubBackend(); app = FlowApp(backend)
+        async with app.run_test(size=(120,40)) as pilot:
+            app._ui(HistoryInput).value = 'keep this draft'
+            for stage in ('planning','implementation','checks','repair','review','integration','deployment'):
+                tags = dict(stage=stage, task_id='work', provider='codex', agent_id=stage+'-parent',
+                            parent_agent_id='controller')
+                child = dict(tags, agent_id=stage+'-child', parent_agent_id=stage+'-parent')
+                backend.events.extend([
+                    dict(tags, type='stage', state='running'),
+                    dict(child, type='stage', state='running'),
+                    dict(child, type='output', text=stage+' child output\n'),
+                    dict(tags, type='output', text=stage+' parent output\n')])
+            backend.events.append({'type':'answer','message':'Controller answer'})
+            await pilot.pause(.3)
+            order = [card.key for card in app.live.ordered_cards()]
+            for stage in ('planning','implementation','checks','repair','review','integration','deployment'):
+                parent = stage+':work'; child = parent+':'+stage+'-child'
+                self.assertEqual(order.index(child),order.index(parent)+1)
+                widget = app._cards[child]
+                widget.scroll_visible(animate=False)
+                await pilot.pause(.1)
+                await pilot.click(widget)
+                self.assertEqual(app.selected,child)
+                await pilot.click('#view-raw')
+                await pilot.pause(.1)
+                output = '\n'.join(line.text for line in app._ui('#inspector',RichLog).lines)
+                self.assertIn(stage+' child output',output)
+                self.assertNotIn(stage+' parent output',output)
+                self.assertTrue(app._ui('#overview').display)
+                self.assertFalse(app.zoomed)
+            self.assertIn('Controller answer','\n'.join(line.text for line in app._ui('#feed',RichLog).lines))
+            self.assertEqual(app._ui(HistoryInput).value,'keep this draft')
+            self.assertEqual(backend.inputs,[])
+
+    async def test_split_controls_fit_and_draft_survives_resizing(self):
+        from codex_flow.tui import FlowApp, HistoryInput
+        backend = StubBackend(); app = FlowApp(backend)
+        async with app.run_test(size=(150,50)) as pilot:
+            app._ui(HistoryInput).value = 'draft after resize'
+            for width,height in ((120,40),(80,24),(60,32),(150,50)):
+                await pilot.resize_terminal(width,height)
+                await pilot.pause(.2)
+                for identity in ('#composer','#feed','#inspector','#overview','#ui-project','#ui-approve'):
+                    region = app._ui(identity).region
+                    self.assertGreater(region.height,0,identity)
+                    self.assertGreaterEqual(region.y,0,identity)
+                    self.assertLessEqual(region.bottom,height,identity)
+                    self.assertLessEqual(region.right,width,identity)
+                self.assertGreaterEqual(app._ui('#feed').region.height,3)
+                self.assertGreaterEqual(app._ui('#inspector').region.height,3)
+            await pilot.click('#view-zoom')
+            self.assertFalse(app._ui('#overview').display)
+            self.assertTrue(app._ui('#feed').display)
+            await pilot.click('#view-zoom')
+            self.assertTrue(app._ui('#overview').display)
+            self.assertEqual(app._ui(HistoryInput).value,'draft after resize')
+
+    async def test_resize_reflows_existing_chat_and_worker_output(self):
+        from codex_flow.tui import FlowApp
+        from textual.widgets import RichLog
+        backend = StubBackend(); app = FlowApp(backend)
+        async with app.run_test(size=(150,45)) as pilot:
+            text = 'Long output should remain readable as the terminal becomes narrower. ' * 4
+            backend.events.extend([
+                {'type':'stage','stage':'review','task_id':'code','state':'running'},
+                {'type':'output','stage':'review','task_id':'code','text':text},
+                {'type':'answer','message':text}])
+            await pilot.pause(.2)
+            app.select_card('review:code')
+            await pilot.click('#view-raw')
+            await pilot.resize_terminal(80,30)
+            await pilot.pause(.3)
+            for identity in ('#inspector','#feed'):
+                log = app._ui(identity,RichLog)
+                self.assertLessEqual(log.virtual_size.width,log.scrollable_content_region.width)
+                self.assertIn('narrower.',' '.join(line.text.strip() for line in log.lines))
+                self.assertTrue(log.is_vertical_scroll_end,identity)
+
+    async def test_attention_details_can_be_reopened_after_inspecting_worker(self):
+        from codex_flow.tui import FlowApp
+        backend = StubBackend(); app = FlowApp(backend)
+        async with app.run_test(size=(100,36)) as pilot:
+            backend.events.append({'type':'error','attention':True,'message':'Actual worker failure'})
+            await pilot.pause(.2)
+            app.select_card('planning:overview')
+            self.assertIsNone(app.document)
+            await pilot.click('#ui-details')
+            self.assertEqual(app.document['title'],'Execution requires attention')
+            self.assertIn('Actual worker failure',app.document['text'])
+            self.assertEqual(backend.inputs,[])
+
+    async def test_run_and_review_buttons_target_the_attached_run(self):
+        from codex_flow.tui import FlowApp
+        backend = StubBackend(); app = FlowApp(backend)
+        async with app.run_test(size=(100,36)) as pilot:
+            backend.events.append({'type':'run','run':SimpleNamespace(run_id='attached',version=1,
+                                                                     events=({'type':'running'},))})
+            await pilot.pause(.2)
+            for action in ('resume','pause','cancel','diff','report','decisions'):
+                await pilot.click('#ui-'+action)
+                self.assertEqual(backend.inputs[-1],{'action':action,'run_id':'attached'})
+            count = len(backend.inputs)
+            await pilot.click('#ui-agents')
+            self.assertIn('execution unavailable',app.document['text'])
+            self.assertEqual(len(backend.inputs),count)
+
+    async def test_output_and_chat_do_not_jump_when_scrolled_back(self):
+        from codex_flow.tui import FlowApp
+        from textual.widgets import RichLog
+        backend = StubBackend(); app = FlowApp(backend)
+        async with app.run_test(size=(100,36)) as pilot:
+            tags = dict(stage='implementation',task_id='stream')
+            backend.events.extend([dict(tags,type='stage',state='running'),
+                                   dict(tags,type='output',text='\n'.join(f'line {n}' for n in range(100))+'\n')])
+            await pilot.pause(.2)
+            app.select_card('implementation:stream')
+            await pilot.click('#view-raw')
+            await pilot.pause(.2)
+            log = app._ui('#inspector',RichLog)
+            for n in range(50): app._notice(f'chat {n}')
+            await pilot.pause(.2)
+            feed = app._ui('#feed',RichLog)
+            log.scroll_to(y=5,animate=False); feed.scroll_to(y=3,animate=False)
+            await pilot.pause(.2)
+            backend.events.extend([dict(tags,type='output',text='new output\n'),
+                                   {'type':'answer','message':'new answer'}])
+            await pilot.pause(.2)
+            self.assertEqual(log.scroll_y,5)
+            self.assertEqual(feed.scroll_y,3)
+            await pilot.click('#view-follow')
+            await pilot.pause(.2)
+            self.assertTrue(log.is_vertical_scroll_end)
+
+    async def test_run_switch_clears_old_document_and_raw_output(self):
+        from codex_flow.tui import FlowApp, HistoryInput
+        from textual.widgets import RichLog
+        backend = StubBackend(); app = FlowApp(backend)
+        async with app.run_test(size=(100,36)) as pilot:
+            backend.events.extend([
+                {'type':'run','run':SimpleNamespace(run_id='old',version=1,events=())},
+                {'type':'stage','stage':'planning','task_id':'old','state':'running'},
+                {'type':'output','stage':'planning','task_id':'old','text':'old output'},
+                {'type':'document','title':'Old report','text':'old candidate'}])
+            await pilot.pause(.2)
+            app._ui(HistoryInput).value='draft'
+            backend.events.append({'type':'run','run':SimpleNamespace(run_id='new',version=1,events=())})
+            await pilot.pause(.2)
+            self.assertIsNone(app.document)
+            self.assertFalse(app.zoomed)
+            self.assertTrue(app._ui('#overview').display)
+            self.assertNotIn('old candidate','\n'.join(line.text for line in app._ui('#inspector',RichLog).lines))
+            self.assertNotIn('planning:old',app.live.cards)
+            self.assertEqual(app._ui(HistoryInput).value,'draft')
+
+    async def test_run_switch_under_plan_dialog_keeps_the_original_decision_identity(self):
+        from codex_flow.tui import FlowApp
+        from codex_flow.ui_dialogs import PlanDialog
+        backend=StubBackend(); app=FlowApp(backend)
+        async with app.run_test(size=(100,36)) as pilot:
+            backend.events.append({'type':'run','run':SimpleNamespace(run_id='old',version=1,events=(
+                {'type':'plan_ready','approval_hash':'old-hash','plan':{'tasks':[]}},))})
+            await pilot.pause(.2)
+            await pilot.click('#ui-approve')
+            backend.events.append({'type':'run','run':SimpleNamespace(run_id='new',version=1,events=())})
+            await pilot.pause(.2)
+            self.assertIsInstance(app.screen,PlanDialog)
+            self.assertEqual(app.screen.run_id,'old')
+            self.assertEqual(app.screen.plan_hash,'old-hash')
+            self.assertIsNone(app.document)
+            self.assertEqual(app.live.run_id,'new')
+            self.assertTrue(app._ui('#overview').display)
+            self.assertEqual(backend.inputs,[])
+
     async def test_default_stages_and_click_approval_preserve_draft(self):
         from codex_flow.tui import FlowApp,HistoryInput
         from codex_flow.ui_dialogs import PlanDialog
