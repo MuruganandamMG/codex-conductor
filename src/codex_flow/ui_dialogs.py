@@ -392,6 +392,15 @@ class ModelDialog(Dialog):
         padding: 0 1;
         margin-bottom: 1;
     }
+    ModelDialog #gemini-settings {
+        height: auto;
+        border: round #335f93;
+        background: #e5ebf3;
+        padding: 0 1;
+        margin-bottom: 1;
+    }
+    ModelDialog #gemini-status { height: auto; color: #335f93; }
+    ModelDialog.compact-model #gemini-settings { margin-bottom: 0; }
     ModelDialog #model-stage-title {
         height: 1;
         color: #272b35;
@@ -521,9 +530,10 @@ class ModelDialog(Dialog):
     }
     EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 
-    def __init__(self, repo, roles, chat, *, load_catalog):
+    def __init__(self, repo, roles, chat, *, load_catalog, hybrid=None):
         super().__init__()
         self.repo, self.roles, self.chat = repo, roles, chat
+        self.hybrid = dict(hybrid) if hybrid is not None else None
         self.load_catalog = load_catalog
         self.catalog = {}
         self.effort_options = self.EFFORTS
@@ -548,7 +558,19 @@ class ModelDialog(Dialog):
                     yield Static('Model settings', classes='dialog-title')
                     yield Static('New work · Session', id='model-scope')
                 yield Static('Select a workflow stage on the left. Drafts persist as you switch.', id='model-intro')
+            if self.hybrid is not None:
+                with Vertical(id='gemini-settings'):
+                    enabled = self.hybrid['gemini_assistance']
+                    yield Static('Gemini via agy · ' + ('On' if enabled else 'Off') +
+                                 ' · Planning + execution + repair + review advice · Medium effort', id='gemini-status', markup=False)
+                    from .gemini_advisor import VERIFIED_GEMINI_MODELS
+                    saved = self.hybrid['gemini_model'] or 'gemini-4-hydrogen-medium'
+                    models = list(VERIFIED_GEMINI_MODELS)
+                    if saved not in models: models.append(saved)
+                    yield Select([(name, name) for name in models], value=saved,
+                                 allow_blank=False, id='gemini-model', compact=True)
             with Horizontal(id='model-layout'):
+
                 with Vertical(id='model-stages'):
                     yield Static('WORKFLOW STAGES', classes='model-rail-title')
                     yield OptionList(
@@ -589,7 +611,25 @@ class ModelDialog(Dialog):
         stages.highlighted = 0
         self._show_current()
         stages.focus()
+        def watch_picker(picker):
+            def changed(expanded):
+                self._fit_dropdown(picker, expanded)
+            self.watch(picker, 'expanded', changed)
+        for picker in self.query(Select):
+            watch_picker(picker)
         self.run_worker(self._load_catalog(), group='model-catalog')
+
+    def _fit_dropdown(self, picker, expanded):
+        if not expanded: return
+        from textual.widgets._select import SelectOverlay
+        overlay = picker.query_one(SelectOverlay)
+        footer = self.query_one('#model-footer').region.y
+        below = footer - picker.region.bottom
+        above = picker.region.y - self.query_one('#model-header').region.bottom
+        upward = below < 4 and above > below
+        height = max(3, min(8, above if upward else below))
+        overlay.styles.max_height = height
+        overlay.styles.offset = (0, -(height + 1) if upward else 0)
 
     def on_resize(self, event):
         self.set_class(event.size.height < 30 or event.size.width < 80, 'compact-model')
@@ -628,7 +668,9 @@ class ModelDialog(Dialog):
     def on_select_changed(self, event: Select.Changed):
         if event.value != event.select.value:
             return
-        if event.select.id == 'model-tier':
+        if event.select.id == 'gemini-model':
+            self._stash_current()
+        elif event.select.id == 'model-tier':
             self._stash_current()
             self._show_current()
         elif event.select.id == 'model-picker':
@@ -666,7 +708,7 @@ class ModelDialog(Dialog):
             self.drafts[self.editing_key] = pair
         self.rendered_pair = pair
         changes = self._changes()
-        count = len(changes)
+        count = len(changes) + int(self._hybrid_change() is not None)
         pending = self.query_one('#model-pending', Static)
         pending.update(f'{count} pending change' + ('s' if count != 1 else '') if count else 'No pending changes')
         pending.set_class(bool(count), 'has-changes')
@@ -680,6 +722,12 @@ class ModelDialog(Dialog):
         return [dict(role=role, tier=tier, model=model, effort=effort)
                 for (role, tier), (model, effort) in self.drafts.items()
                 if (model, effort) != self.original[role, tier]]
+
+    def _hybrid_change(self):
+        if self.hybrid is None: return None
+        model = self.query_one('#gemini-model', Select).value
+        if model == (self.hybrid['gemini_model'] or 'gemini-4-hydrogen-medium'): return None
+        return {**self.hybrid, 'gemini_model': model}
 
     def _show_efforts(self, model, selected):
         entry = self.query_one('#model-id', Input)
@@ -748,7 +796,10 @@ class ModelDialog(Dialog):
                 self.query_one('#model-error', Static).update(f"{label} / {change['tier']}: {error}")
                 self.query_one('#model-error', Static).scroll_visible()
                 return
-        self.dismiss(dict(action='model', repo=self.repo, changes=changes) if changes else None)
+        hybrid = self._hybrid_change()
+        result = dict(action='model', repo=self.repo, changes=changes)
+        if hybrid is not None: result['hybrid'] = hybrid
+        self.dismiss(result if changes or hybrid is not None else None)
 
 
 class PlanDialog(Dialog):

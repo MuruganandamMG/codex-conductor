@@ -125,3 +125,13 @@ Codex CLI handles managed execution and checks. Gemini via `agy` provides adviso
 ## License
 
 Codex Conductor is released under the [MIT License](LICENSE).
+
+Hybrid execution also consults Hydrogen before each managed GPT implementation
+or repair attempt, including individual task workers and final integration repair.
+Hydrogen receives bounded task, acceptance, context and failure-feedback excerpts;
+GPT retains file-writing responsibility. The two CLIs do not edit the same task
+concurrently. Each consultation shares the existing call budget, cancellation,
+process ownership and Activity history. Native checks and independent review remain
+required. This is a two-model collaboration workflow, not a trained mixture-of-experts
+model or unrestricted nested CLI agents. It adds one bounded consultation per worker
+attempt; no claim of measured token savings or guaranteed output quality is made.

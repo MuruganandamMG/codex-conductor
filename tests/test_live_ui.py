@@ -342,7 +342,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await pilot.click('#menu-agents'))
             await pilot.pause()
             self.assertIn('Gemini via agy',app.document['text'])
-            self.assertIn('planning and review advice',app.document['text'])
+            self.assertIn('execution, repair and review advice',app.document['text'])
             self.assertEqual(len(backend.inputs),count)
 
     async def test_output_and_chat_do_not_jump_when_scrolled_back(self):

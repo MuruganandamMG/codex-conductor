@@ -256,6 +256,11 @@ class FlowBackend:
             chat = model, effort
         return repo, roles, chat
 
+    def hybrid_settings(self):
+        from .config import load_config
+        policy = load_config(self.repo, {'policy': self._hybrid_overrides.get(self.repo, {})}).policy
+        return {'gemini_assistance': policy.gemini_assistance, 'gemini_model': policy.gemini_model}
+
     def model_catalog(self, repo):
         from .capabilities import probe_environment
         from .config import load_config
@@ -280,6 +285,13 @@ class FlowBackend:
             changes = values.get('changes')
             if changes is None:
                 changes = [values]  # Keep existing single-entry callers working.
+            hybrid = values.get('hybrid')
+            if hybrid is not None:
+                from .contracts import ExecutionPolicy
+                if set(hybrid) != {'gemini_assistance', 'gemini_model'}:
+                    raise ValueError('Invalid Gemini settings.')
+                ExecutionPolicy(**hybrid)
+                hybrid = dict(hybrid)
             validated = []
             for change in changes:
                 role, tier = change['role'], change['tier']
@@ -292,6 +304,8 @@ class FlowBackend:
                     raise ValueError('Enter an exact model ID.')
                 validated.append((role, tier, candidate))
             # Validate the complete batch before committing any session overrides.
+            if hybrid is not None:
+                self._hybrid_overrides[repo] = hybrid
             roles = self._model_overrides.get(repo, {}).copy()
             for role, tier, candidate in validated:
                 if role == 'conversation':
@@ -299,9 +313,9 @@ class FlowBackend:
                 else:
                     pool = [{'model': candidate.model, 'effort': candidate.effort}]
                     roles[role] = {**roles.get(role, {}), tier: pool}
-            if validated:
+            if validated or hybrid is not None:
                 self._model_overrides[repo] = roles
-                self.publish({'type': 'answer', 'message': f'Applied {len(validated)} model setting(s) for this project session.'})
+                self.publish({'type': 'answer', 'message': f'Applied {len(validated) + int(hybrid is not None)} model setting(s) for this project session.'})
             return
         if action == 'project':
             if self._busy or self._chat_cancellations: raise ValueError('Finish or cancel current work before changing projects.')
@@ -549,7 +563,7 @@ class FlowBackend:
             mode=tail.strip().lower()
             if mode not in ('on','off'): raise ValueError('Use /hybrid on or /hybrid off.')
             self._hybrid_overrides[self.repo]={'gemini_assistance':mode=='on', 'gemini_model':'gemini-4-hydrogen-medium'}
-            self.publish({'type':'notice','message':'Gemini planning and review advice '+('enabled' if mode=='on' else 'disabled')+' for new runs in this project session. Codex implements and verifies the work.'})
+            self.publish({'type':'notice','message':'Gemini planning, execution, repair and review advice '+('enabled' if mode=='on' else 'disabled')+' for new runs in this project session. Codex implements and verifies the work.'})
             return
         if command == 'permissions':
             return self._set_permissions(tail.strip())
@@ -718,7 +732,7 @@ No text is sent to an active worker terminal.
 
 /model                        Set the model and reasoning effort by stage
 /permissions                  Choose how new plans are approved
-/hybrid on|off               Gemini via agy planning and review for new runs (medium effort)
+/hybrid on|off               Gemini via agy planning, execution, repair and review for new runs (medium effort)
 /permissions auto-approve     Auto-approve new validated plans for this project and session
 /permissions manual            Require approval for new plans
 /plan                         Inspect the complete current plan and exact hash

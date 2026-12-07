@@ -477,11 +477,12 @@ class FlowApp(App):
             return
         try:
             settings = await asyncio.to_thread(self.backend.model_settings)
+            hybrid = await asyncio.to_thread(self.backend.hybrid_settings) if hasattr(self.backend, "hybrid_settings") else None
         except (OSError, ValueError) as error:
             self._notice(str(error))
             return
         if self.screen is self._main_screen:
-            self.push_screen(ModelDialog(*settings, load_catalog=self.backend.model_catalog), self._ui_result)
+            self.push_screen(ModelDialog(*settings, load_catalog=self.backend.model_catalog, hybrid=hybrid), self._ui_result)
 
     def action_review_plan(self):
         from .ui_dialogs import PlanDialog
@@ -529,7 +530,7 @@ class FlowApp(App):
             else: self.action_zoom()
         elif action=='agents':
             lines=['Execution providers','Codex · enabled, capability-checked CLI execution',
-                   'Gemini via agy · planning and review advice · /hybrid on or off',
+                   'Gemini via agy · planning, execution, repair and review advice · /hybrid on or off',
                    '\nFlow controller → stage agents / isolated workers']
             for card in self.live.cards.values():
                 if card.agent_id:

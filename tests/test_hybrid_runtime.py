@@ -26,7 +26,7 @@ class HybridRuntimeTest(unittest.IsolatedAsyncioTestCase):
             approve_run(run.run_id,run.events[-1]['approval_hash'],store=f.store)
             result=await advance_run(run.run_id,store=f.store,runtime_root=f.root,runtime=runtime)
         self.assertEqual(run_state(result),'completed')
-        self.assertEqual(len(calls),3)
+        self.assertEqual(len(calls),4)
         self.assertEqual(result.model_calls,len(f.calls)+len(calls))
         self.assertTrue(any(e.get('type')=='checks_recorded' for e in result.events))
 
