@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import unittest
 
 import _support
+from codex_flow.tui import HistoryInput
 from codex_flow.live import LiveState, safe_text
 from codex_flow.telemetry import bind_sink, capture, emit, scope
 
@@ -81,7 +82,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(close_backend)
         app = FlowApp(backend)
         async with app.run_test(size=(60, 24)) as pilot:
-            app._ui(Input).value = '/model'
+            app._ui(HistoryInput).value = '/model'
             await pilot.press('enter')
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -136,20 +137,20 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         backend.auto_approve = False
         app = FlowApp(backend)
         async with app.run_test(size=(60, 24)) as pilot:
-            app._ui(Input).value = '/permissions'
+            app._ui(HistoryInput).value = '/permissions'
             await pilot.press('enter')
             self.assertIsInstance(app.screen, PermissionsDialog)
             self.assertTrue(await pilot.click('#auto-approve'))
             await pilot.pause()
             self.assertEqual(backend.inputs, [{'action':'permissions','repo':backend.repo,
                                                'mode':'auto-approve'}])
-            app._ui(Input).value = 'draft'
+            app._ui(HistoryInput).value = 'draft'
             self.assertTrue(await pilot.click('#ui-more'))
             await pilot.pause()
             self.assertTrue(await pilot.click('#menu-permissions'))
             self.assertIsInstance(app.screen, PermissionsDialog)
             await pilot.press('escape')
-            self.assertEqual(app._ui(Input).value, 'draft')
+            self.assertEqual(app._ui(HistoryInput).value, 'draft')
 
     async def test_go_reviews_pending_plan_without_submitting_chat_or_approval(self):
         from codex_flow.tui import FlowApp, HistoryInput
@@ -212,6 +213,9 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(.1)
                 await pilot.click(widget)
                 self.assertEqual(app.selected,child)
+                if not app._activity_tools:
+                    await pilot.click('#view-tools')
+                    await pilot.pause()
                 await pilot.click('#view-raw')
                 await pilot.pause(.1)
                 output = '\n'.join(line.text for line in app._ui('#inspector',RichLog).lines)
@@ -256,10 +260,16 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                     self.assertLessEqual(region.bottom, height, identity)
                     self.assertLessEqual(region.right, width, identity)
                 self.assertGreaterEqual(app._ui('#inspector').region.height,3)
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-zoom')
             await pilot.pause()
             self.assertFalse(app._ui('#overview').display)
             self.assertTrue(app._ui('#feed').display)
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-zoom')
             await pilot.pause()
             self.assertTrue(app._ui('#overview').display)
@@ -283,6 +293,9 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                 {'type':'answer','message':text}])
             await pilot.pause(.2)
             app.select_card('review:code')
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-raw')
             await pilot.resize_terminal(80,30)
             await pilot.pause(.3)
@@ -341,6 +354,9 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                                    dict(tags,type='output',text='\n'.join(f'line {n}' for n in range(100))+'\n')])
             await pilot.pause(.2)
             app.select_card('implementation:stream')
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-raw')
             await pilot.pause(.2)
             log = app._ui('#inspector',RichLog)
@@ -354,6 +370,9 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(.2)
             self.assertEqual(log.scroll_y,5)
             self.assertEqual(feed.scroll_y,3)
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-follow')
             await pilot.pause(.2)
             self.assertTrue(log.is_vertical_scroll_end)
@@ -479,7 +498,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(80,30)) as pilot:
             await pilot.press('ctrl+p','ctrl+x','ctrl+c')
             await pilot.pause(.2)
-            self.assertTrue(app.query_one(Input).display)
+            self.assertTrue(app.query_one(HistoryInput).display)
 
     async def test_execution_failure_foregrounds_details_without_losing_draft(self):
         from codex_flow.tui import FlowApp
@@ -492,7 +511,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(.2)
             self.assertFalse(app.zoomed)
             self.assertEqual(app.document['title'],'Execution requires attention')
-            self.assertEqual(app.query_one(Input).value,'draft')
+            self.assertEqual(app.query_one(HistoryInput).value,'draft')
 
     async def test_typing_navigation_zoom_raw_and_resize_preserve_draft(self):
         from codex_flow.tui import FlowApp
@@ -511,8 +530,8 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app.zoomed)
             self.assertEqual(app.selected,'implementation:beta')
             self.assertTrue(app.live.cards[app.selected].raw_mode)
-            self.assertTrue(app.query_one(Input).display)
-            self.assertEqual(app.query_one(Input).value,'hi')
+            self.assertTrue(app.query_one(HistoryInput).display)
+            self.assertEqual(app.query_one(HistoryInput).value,'hi')
             await pilot.resize_terminal(80,30)
             await pilot.press('escape','enter')
             await pilot.pause(.2)
@@ -533,10 +552,10 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(.2)
             self.assertFalse(app.zoomed)
             self.assertEqual(app.document['title'],'Plan approval')
-            self.assertEqual(app.query_one(Input).value,'draft')
+            self.assertEqual(app.query_one(HistoryInput).value,'draft')
             self.assertEqual(backend.inputs,[])
             await pilot.press('escape','ctrl+c')
-            self.assertEqual(app.query_one(Input).value,'draft')
+            self.assertEqual(app.query_one(HistoryInput).value,'draft')
             self.assertEqual(backend.inputs,[])
 
 

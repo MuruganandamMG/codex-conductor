@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import _support  # noqa: F401
+from codex_flow.tui import HistoryInput
 from codex_flow.contracts import ModelCandidate, RoleConfig
 from codex_flow.ui_dialogs import ModelDialog
 from textual.app import App
@@ -394,7 +395,7 @@ class ModelDialogFlowBackendIsolationTests(unittest.IsolatedAsyncioTestCase):
                     initial_repo, initial_roles, initial_chat = backend.model_settings()
 
                     # Open dialog, edit multiple stages/tiers, then Cancel.
-                    app._ui(Input).value = "/model"
+                    app._ui(HistoryInput).value = "/model"
                     await pilot.press("enter")
                     await pilot.pause()
                     await app.workers.wait_for_complete()

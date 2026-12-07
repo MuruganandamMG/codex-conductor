@@ -156,6 +156,9 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.live.cards[app.selected].state, 'running')
 
             app.select_card('implementation:task-1')
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-raw')
             await pilot.pause(0.1)
             log = app._ui('#inspector', RichLog)
@@ -163,6 +166,9 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.1)
             self.assertFalse(log.is_vertical_scroll_end)
 
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-follow')
             await pilot.pause(0.1)
             self.assertTrue(app._inspector_follow)
@@ -185,6 +191,7 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
                     'state': 'running', 'provider': 'codex',
                     'agent_id': 'worker-1', 'parent_agent_id': 'controller',
                     'attempt_id': 'att-42', 'cwd': '/tmp/wt-42', 'file': 'src/app.py',
+                    'command': ['powershell.exe', '-NoProfile', '-Command', 'Get-Content fixture.txt'],
                     'message': 'Implementing feature',
                 },
                 {
@@ -208,7 +215,11 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('/tmp/wt-42', summary_text)
             self.assertNotIn('worker-1', summary_text)
             self.assertNotIn('RAW_TECHNICAL_OUTPUT_LINE', summary_text)
+            self.assertNotIn('-NoProfile', summary_text)
 
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-details')
             await pilot.pause()
             details_text = self._log_text(app)
@@ -217,6 +228,9 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
                 f'Expected technical context in #view-details output: {details_text!r}',
             )
 
+            if not app._activity_tools:
+                await pilot.click('#view-tools')
+                await pilot.pause()
             await pilot.click('#view-raw')
             await pilot.pause(0.1)
             raw_text = self._log_text(app)

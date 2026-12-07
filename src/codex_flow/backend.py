@@ -15,6 +15,23 @@ from . import telemetry
 from .recovery import latest_event, run_state
 
 
+_UNRESOLVED_RUN_STATES = ('created', 'approved', 'running', 'paused', 'cancelling', 'awaiting_approval')
+_BARE_ACKNOWLEDGEMENTS = frozenset({
+    'y', 'yes', 'yea', 'yeah', 'yep', 'yup',
+    'ok', 'okay', 'k', 'kk',
+    'sure', 'alright', 'all right', 'cool', 'fine',
+    'sounds good', 'looks good', 'got it', 'go ahead', 'proceed',
+    'lgtm', 'thanks', 'thank you', 'ty', 'np', 'no problem',
+    'roger', 'affirmative', 'aye',
+})
+
+
+def _is_bare_acknowledgement(line):
+    """Return True when input is a standalone acknowledgement rather than a question or request."""
+    normalized = ' '.join(line.strip().casefold().split()).rstrip('.!,…')
+    return normalized in _BARE_ACKNOWLEDGEMENTS
+
+
 class FlowBackend:
     """UI callbacks never perform filesystem, Git, or model work on the UI loop."""
     def __init__(self, repo, *, runtime_root=None, store=None, workspace_manager=None,
@@ -385,6 +402,21 @@ class FlowBackend:
         if self.run_id is None: raise ValueError('No active run. Use /attach RUN_UUID to inspect an existing run.')
         return self.store.read_run(self.run_id)
 
+    def _has_unresolved_run(self):
+        """Return True when the attached run has not reached a terminal state or still has workers."""
+        if not self.run_id:
+            return False
+        run = self._run()
+        return run_state(run) in _UNRESOLVED_RUN_STATES or bool(self.store.list_workers(self.run_id))
+
+    def _busy_notice(self):
+        """Return a clear user-facing notice when a pipeline operation or unresolved run is active."""
+        if self._busy:
+            return 'Pipeline work is in progress; progress continues. Use Review plan when ready, or ask a specific question.'
+        if self.run_id and run_state(self._run()) == 'awaiting_approval':
+            return 'A plan is awaiting approval. Use Review plan when ready, or ask a specific question.'
+        return 'An active run is not yet resolved. Review, resume, or cancel the current run before starting another change.'
+
     @contextmanager
     def _execution(self):
         if self._busy: raise ValueError('A pipeline operation is already active. You can ask questions, inspect, pause, or cancel.')
@@ -401,8 +433,7 @@ class FlowBackend:
             from .cli import _prepare_repository
             self.repo = _prepare_repository(self.repo,announce=False)
             self._storage()
-            if self.run_id and (run_state(self._run()) in ('created','approved','running','paused','cancelling','awaiting_approval')
-                                or self.store.list_workers(self.run_id)):
+            if self._has_unresolved_run():
                 raise ValueError('Resolve or cancel the current run before starting another change.')
             runtime = self._runtime() if self.planner is None else self.runtime
             config = load_config(self.repo, {'roles': self._model_overrides.get(self.repo, {})})
@@ -435,6 +466,9 @@ class FlowBackend:
             self.publish({'type':'run','run':run})
 
     async def _question(self, line):
+        if (self._busy or self._has_unresolved_run()) and _is_bare_acknowledgement(line):
+            self.publish({'type': 'notice', 'message': self._busy_notice()})
+            return
         if self.ask is None:
             from .chat import ask as default_ask
         else: default_ask = self.ask
@@ -452,9 +486,12 @@ class FlowBackend:
                                            cancel_event=cancellation, **options)
                 if not isinstance(answer, dict) or answer.get('intent') not in ('answer','change','clarify'):
                     raise ValueError('Invalid conversation response')
-                self.history.extend(({'role':'user','content':line}, {'role':'assistant','content':answer['message']}))
+                blocked_change = answer['intent'] == 'change' and (self._busy or self._has_unresolved_run())
+                reply = self._busy_notice() if blocked_change else answer['message']
+                self.history.extend(({'role':'user','content':line}, {'role':'assistant','content':reply}))
                 self.history = self.history[-12:]
-                self.publish({'type':'answer','message':answer['message']})
+                if not blocked_change:
+                    self.publish({'type':'answer','message':reply})
                 telemetry.emit({'type':'stage','state':'completed','message':'Read-only response verified'})
             except BaseException:
                 telemetry.emit({'type':'stage','state':'failed','message':'Read-only request interrupted'})
@@ -462,6 +499,10 @@ class FlowBackend:
             finally:
                 self._chat_cancellations.discard(cancellation)
         if answer['intent'] == 'change':
+            if self._busy or self._has_unresolved_run():
+                self._clarifying = []
+                self.publish({'type': 'notice', 'message': self._busy_notice()})
+                return
             # Preserve the user's clarification chain, never a model-rewritten scope.
             request = '\n\n'.join([*self._clarifying,line])
             self._clarifying = []

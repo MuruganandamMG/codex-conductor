@@ -88,6 +88,7 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 | **Activity** | View current work and progress; switch tabs on compact terminals. |
 | **Models** | Choose the model and reasoning effort for new work. |
 | **Run actions** | Find saved runs, model settings, review actions, plan permissions, and agent details. |
+| **Open agy** | Open the installed agy CLI in a separate project terminal with medium effort. This session is independent of the managed Codex pipeline. On compact screens, find it under Run actions. |
 | **Review plan** | Read requirements, tasks, file scopes, risks, dependencies, and checks. **Approve plan** approves that exact snapshot. |
 | **Retry planning / Resume / Continue** | Retry eligible planning failures or continue an approved run, according to its current state. |
 | **Pause / Stop work** | Request a run-wide pause or safe cancellation. Stopping is confirmed by the controller. |
@@ -95,7 +96,7 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 | **Record manual decision** | Select a manual criterion or finding and enter evidence or a waiver reason. Flow supplies the candidate identity. |
 | **Choose configuration** | Browse to a configuration file. A revised plan requires renewed review. |
 
-The terminal uses warm paper surfaces, dark text, coral actions, and blue focus indicators. On wide terminals, **Activity** is on the left and **Conversation** is on the right, with the message box inside Conversation. Below 100 columns, use the **Activity** and **Conversation** tabs; drafts stay when you switch. Activity shows a welcome state before work starts, readable summaries during work, and clear actions when a decision is needed. **All steps** reveals upcoming steps and reported subtasks; **Details** shows internal context, and **Technical log** shows recent process output. **Follow current** returns from an earlier selected step to active work; **Latest output** scrolls the current view to its latest entry.
+The terminal uses warm paper surfaces, dark text, coral actions, and blue focus indicators. On wide terminals, **Activity** is on the left and **Conversation** is on the right, with the message box inside Conversation. Below 100 columns, use the **Activity** and **Conversation** tabs; drafts stay when you switch. Activity shows a welcome state before work starts, readable summaries during work, and clear actions when a decision is needed. **All steps** reveals upcoming steps and reported subtasks; **Tools** reveals optional controls: **Details** shows internal context, and **Technical log** shows recent process output. Hiding Tools returns to the readable summary. **Follow current** returns from an earlier selected step to active work; **Latest output** scrolls the current view to its latest entry.
 
 Flow binds decisions to the selected run, plan hash, and candidate. Updates preserve your draft and scrollback. The stage selection follows active work until you choose a stage. Messages rewrap when you resize the terminal.
 
@@ -105,7 +106,9 @@ The same inspector handles planning, execution, checks, repair, review, and inte
 
 | Key | Action |
 | --- | --- |
-| **↑ / ↓** | Recall previous input; return to your unfinished draft after the newest entry |
+| **Enter / Shift+Enter** | Send the message / insert a new line. Long pasted messages wrap and scroll vertically. |
+| **Alt+↑ / Alt+↓** | Recall previous input; return to your unfinished draft after the newest entry |
+| **↑ / ↓** | Move through a multiline draft; recall history for a short single-line draft |
 | **F6 / Shift+F6** | Select the next / previous stage or agent |
 | **F2** | Toggle structured status and raw output |
 | **F3 / Esc** | Hide step list / return to progress view |

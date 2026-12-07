@@ -8,8 +8,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, Horizontal, VerticalScroll, HorizontalScroll
-from textual.suggester import SuggestFromList
-from textual.widgets import Input, RichLog, Static, Button
+from textual.widgets import Input, TextArea, RichLog, Static, Button
 
 from .backend import HELP
 from .live import LiveState, safe_text, TITLES
@@ -20,18 +19,55 @@ SLASH_COMMANDS = tuple(dict.fromkeys(
     [line.split()[0] for line in HELP.splitlines() if line.startswith('/')]
     + ['/help', '/run', '/chat']
 ))
-COMPOSER_HINT = 'Enter to send · F4 message box · /help for more'
+COMPOSER_HINT = 'Enter send · Shift+Enter new line · Alt+↑/↓ history'
 
 
-class HistoryInput(Input):
-    """Session-local recall, scoped to composer focus so inspectors still scroll."""
-    BINDINGS = [Binding('up','history_previous',show=False),
-                Binding('down','history_next',show=False)]
+class HistoryInput(TextArea):
+    """Wrapping message editor with explicit send and session-local recall."""
+    BINDINGS = [Binding('enter', 'send_message', show=False, priority=True),
+                Binding('shift+enter', 'new_line', show=False, priority=True),
+                Binding('ctrl+a', 'select_all', show=False),
+                Binding('alt+up','history_previous',show=False),
+                Binding('alt+down','history_next',show=False),
+                Binding('up','draft_up',show=False), Binding('down','draft_down',show=False)]
 
     def __init__(self, **kwargs):
-        super().__init__(suggester=SuggestFromList(SLASH_COMMANDS, case_sensitive=False), **kwargs)
+        super().__init__(soft_wrap=True, tab_behavior='focus', show_line_numbers=False,
+                         highlight_cursor_line=False, **kwargs)
         self._history = deque(maxlen=100)
         self.reset_history_navigation()
+
+    @property
+    def value(self):
+        return self.text
+
+    @value.setter
+    def value(self, value):
+        self.load_text(value)
+        self.move_cursor(self.document.end)
+
+    def action_send_message(self):
+        self.app._send_message(self)
+
+    def action_new_line(self):
+        self.insert('\n')
+
+    def on_paste(self, event):
+        # TextArea inserts the complete payload; don't bubble it to the app,
+        # which may forward an unmarked paste back to the focused editor.
+        event.stop()
+
+    def action_draft_up(self):
+        if self.document.line_count == 1 and self.wrapped_document.height <= 1:
+            self.action_history_previous()
+        else:
+            self.action_cursor_up()
+
+    def action_draft_down(self):
+        if self.document.line_count == 1 and self.wrapped_document.height <= 1:
+            self.action_history_next()
+        else:
+            self.action_cursor_down()
 
     def reset_history_navigation(self):
         self._history_index = None
@@ -52,7 +88,7 @@ class HistoryInput(Input):
         else:
             self._history_index = max(0,self._history_index-1)
         self.value = self._history[self._history_index]
-        self.cursor_position = len(self.value)
+        self.move_cursor(self.document.end)
 
     def action_history_next(self):
         if self._history_index is None: return
@@ -62,7 +98,7 @@ class HistoryInput(Input):
             self.reset_history_navigation()
         else:
             self.value = self._history[self._history_index]
-        self.cursor_position = len(self.value)
+        self.move_cursor(self.document.end)
 
 
 class StageCard(Static, can_focus=True):
@@ -162,7 +198,8 @@ class FlowApp(App):
     #activity-status { height: auto; max-height: 2; color: #335f93; margin-bottom: 1; }
     #attention { height: auto; max-height: 4; padding: 0 1; background: #f5dfcf; color: #803b24; }
     #next-actions { height: 2; align-vertical: middle; scrollbar-size: 1 0; }
-    #activity-navigation { height: 1; margin: 1 0 0 0; scrollbar-size: 1 0; }
+    #activity-navigation { height: 2; margin: 1 0 0 0; layout: grid; grid-size: 2; grid-columns: 1fr 1fr; }
+    #activity-navigation Button { width: 1fr; margin: 0; text-align: left; }
     #workspace { height: 1fr; padding: 0 2; }
     #chat { width: 1fr; height: 1fr; min-height: 6; background: #fffdf8; border: round #d8d4c9; }
     #conversation-heading { height: 2; padding: 0 2; color: #272b35; text-style: bold; }
@@ -192,8 +229,8 @@ class FlowApp(App):
         border-title-color: #335f93; border-subtitle-color: #697181; padding: 0 1; scrollbar-gutter: stable; overflow-x: hidden;
     }
     #shortcuts { height: 1; padding: 0 1; color: #697181; text-wrap: nowrap; text-overflow: ellipsis; }
-    #compose-row { height: 3; margin: 1 1 0 1; }
-    #composer { width: 1fr; height: 3; border: round #d8d4c9; background: #fffdf8; padding: 0 1; }
+    #compose-row { height: 6; margin: 1 1 0 1; }
+    #composer { width: 1fr; height: 6; border: round #d8d4c9; background: #fffdf8; padding: 0 1; }
     #composer:focus { border: round #335f93; }
     #composer > .input--placeholder { color: #697181; }
     .toolbar-button {
@@ -219,6 +256,7 @@ class FlowApp(App):
     Screen.compact.needs-decision #overview { max-height: 3; margin-bottom: 0; }
     Screen.compact #ui-conversation { display: block; }
     Screen.compact #ui-models, Screen.compact #ui-runs { display: none; }
+    Screen.compact #ui-agy { display: none; }
     Screen.compact #compose-row { margin: 0 1; }
     Screen.compact #toolbar { padding: 0 1; }
     Screen.compact #shortcuts { padding: 0 2; }
@@ -249,6 +287,7 @@ class FlowApp(App):
         self._compact_activity = False
         self._show_all_stages = False
         self._show_technical = False
+        self._activity_tools = False
         self.document = None
         self._details_document = None
         self._run_notice_document = None
@@ -276,6 +315,7 @@ class FlowApp(App):
             for identity, label in (
                 ('project', 'Project'), ('runs', 'Saved runs'), ('models', 'Models'),
                 ('more', 'Run actions'), ('activity', 'Activity'), ('conversation', 'Conversation'),
+                ('agy', 'Open agy'),
             ):
                 yield Button(label, id='ui-'+identity, classes='toolbar-button')
         with Horizontal(id='workspace'):
@@ -290,8 +330,9 @@ class FlowApp(App):
                         ('pause', 'Pause'), ('cancel', 'Stop work'),
                     ):
                         yield Button(label, id='ui-'+identity, classes='toolbar-button')
-                with HorizontalScroll(id='activity-navigation'):
+                with Vertical(id='activity-navigation'):
                     yield Button('All steps', id='view-stages', classes='toolbar-button')
+                    yield Button('Tools', id='view-tools', classes='toolbar-button')
                     yield Button('Follow current', id='view-active', classes='toolbar-button')
                 with VerticalScroll(id='overview'):
                     yield Vertical(id='cards')
@@ -318,12 +359,13 @@ class FlowApp(App):
         self._main_screen=self.screen
         self._ui('#overview').border_title = 'Activity / stages'
         self._ui('#composer').border_title = ''
+        self._ui('#ui-agy').tooltip = 'Open a separate agy terminal for this project. Not managed by the current pipeline.'
         self._notice('Ask about your project, or describe a change to prepare a plan. Progress appears in Activity.')
         self._update_activity_view()
         self._refresh_status()
         self._resize_layout(self.size.width)
         self.backend.start()
-        self._ui(Input).focus()
+        self._ui(HistoryInput).focus()
         self._refresh_timer = self.set_interval(.1,self.refresh_events)
 
     def on_unmount(self):
@@ -361,6 +403,12 @@ class FlowApp(App):
         hint = '  ·  '.join(matches[:3]) + '  ·  → to complete' if matches else COMPOSER_HINT
         self._ui('#shortcuts', Static).update(hint)
 
+    def on_text_area_changed(self, event: TextArea.Changed):
+        if event.text_area.id != 'composer': return
+        prefix = event.text_area.text.casefold()
+        matches = [command for command in SLASH_COMMANDS if prefix.startswith('/') and command.startswith(prefix)]
+        self._ui('#shortcuts', Static).update('  ·  '.join(matches[:3]) if matches else COMPOSER_HINT)
+
     def _send_message(self, composer):
         line = composer.value.strip()
         if not line or self._close_future is not None: return
@@ -376,7 +424,7 @@ class FlowApp(App):
             self._run_ui_action('permissions')
             return
         self._notice('You · ' + line)
-        if self.live.state == 'awaiting_approval' and line.casefold() in ('go', 'go ahead', 'review plan'):
+        if self.live.state == 'awaiting_approval' and line.casefold().strip(' .!') in ('go', 'go ahead', 'review plan', 'yup', 'yes', 'ok', 'okay'):
             self.action_review_plan()
             return
         self._submit(line)
@@ -449,7 +497,8 @@ class FlowApp(App):
     def on_button_pressed(self,event):
         views = {'view-raw':self.action_toggle_raw,'view-zoom':self.action_zoom,
                  'view-follow':self.action_follow_output, 'view-active':self.action_follow_active,
-                 'view-stages':self.action_toggle_stages, 'view-details':self.action_toggle_details}
+                 'view-stages':self.action_toggle_stages, 'view-details':self.action_toggle_details,
+                 'view-tools':self.action_activity_tools}
         if event.button.id in views:
             views[event.button.id]()
             return
@@ -465,6 +514,7 @@ class FlowApp(App):
             composer.focus()
             self._send_message(composer)
         elif action=='activity': self.action_toggle_activity()
+        elif action=='agy': self.run_worker(self.open_agy(), group='agy-launch', exclusive=True)
         elif action=='conversation': self.action_show_conversation()
         elif action=='more': self.action_more_actions()
         elif action=='models': self.run_worker(self.action_models(), group='model-settings', exclusive=True)
@@ -483,7 +533,7 @@ class FlowApp(App):
             else: self.action_zoom()
         elif action=='agents':
             lines=['Execution providers','Codex · enabled, capability-checked CLI execution',
-                   'Antigravity · planned adapter, execution unavailable',
+                   'Antigravity · separate agy terminal available; managed pipeline execution unavailable',
                    '\nFlow controller → stage agents / isolated workers']
             for card in self.live.cards.values():
                 if card.agent_id:
@@ -505,7 +555,7 @@ class FlowApp(App):
         def choose(action):
             if action is None:
                 self.action_composer()
-            elif action in ('details', 'agents', 'permissions', 'models', 'runs') or run_id == self.live.run_id:
+            elif action in ('details', 'agents', 'permissions', 'models', 'runs', 'agy') or run_id == self.live.run_id:
                 self._run_ui_action(action)
             else:
                 self._notice('The selected run changed. Open More again to choose an action.')
@@ -800,6 +850,26 @@ class FlowApp(App):
         self._show_all_stages = not self._show_all_stages
         self._refresh_stage_visibility()
 
+    async def open_agy(self):
+        from .agy_session import open_session
+        try:
+            await asyncio.to_thread(open_session, self.backend.repo)
+        except (OSError, ValueError) as error:
+            self._notice(str(error))
+        else:
+            self._notice('Opened agy in a separate terminal for this project (medium effort). Its work is independent of this managed pipeline.')
+
+    def action_activity_tools(self):
+        self._activity_tools = not self._activity_tools
+        if not self._activity_tools:
+            self._show_technical = False
+            card = self.live.cards.get(self.selected)
+            if card and card.raw_mode:
+                card.raw_mode = False
+                card.revision += 1
+        self._inspector_revision = None
+        self._refresh_inspector()
+
     def action_toggle_details(self):
         card = self.live.cards.get(self.selected)
         if card and card.raw_mode:
@@ -825,7 +895,7 @@ class FlowApp(App):
         if self.screen is not self._main_screen: return
         self._compact_activity = False
         self._update_activity_view()
-        self._ui('#composer', Input).focus()
+        self._ui('#composer', HistoryInput).focus()
 
     def action_toggle_activity(self):
         if self.screen is not self._main_screen: return
@@ -858,11 +928,16 @@ class FlowApp(App):
         else:
             context = 'No work running'
         self._status('#activity-status', context)
-        self._ui('#view-active', Button).disabled = not self._selection_pinned
+        follow_button = self._ui('#view-active', Button)
+        follow_button.disabled = not self._selection_pinned
+        if follow_button.display != self._selection_pinned: follow_button.display = self._selection_pinned
         idle = not reported and self.live.run_id is None
         tools = self._ui('#terminal-actions')
-        show_tools = not idle or self.document is not None
+        show_tools = self._activity_tools and (not idle or self.document is not None)
         if tools.display != show_tools: tools.display = show_tools
+        tools_button = self._ui('#view-tools', Button)
+        tools_label = 'Hide tools' if self._activity_tools else 'Tools'
+        if str(tools_button.label) != tools_label: tools_button.label = tools_label
         if self.document is not None:
             revision, title = ('document',id(self.document),self.document.get('revision',0),self._show_technical,log.scrollable_content_region.width), self.document.get('title','Document')
             text = ('Path: ' + self.document['path'] + '\n' if self.document.get('path') else '')
@@ -890,9 +965,8 @@ class FlowApp(App):
                 text = '\n'.join(card.technical_lines())
             else:
                 lines = list(card.summary_lines())
-                milestones = list(dict.fromkeys(card.milestones))[-4:]
-                milestones = [line for line in milestones if line != card.message]
-                if milestones: lines.extend(['', 'Recent activity', *milestones])
+                if card.command and card.command in card.message:
+                    lines[0] = 'Working on ' + TITLES.get(card.stage, card.stage).lower() + '.'
                 text = '\n'.join(lines)
         toggle = self._ui('#view-raw',Button)
         label = 'Summary' if card and card.raw_mode else 'Technical log'
@@ -945,16 +1019,16 @@ class FlowApp(App):
             if self._compact and self._compact_activity:
                 self.action_show_conversation()
             else:
-                self._ui(Input).focus()
+                self._ui(HistoryInput).focus()
     def action_pause_run(self): self._submit('/pause')
     def action_cancel_run(self): self._submit('/cancel')
 
     def action_interrupt(self):
         focused = self.focused
         chat = self._ui('#chat')
-        if isinstance(focused, Input) or focused is chat or focused in chat.walk_children():
+        if isinstance(focused, (Input, HistoryInput)) or focused is chat or focused in chat.walk_children():
             self._ctrl_c_count = 0
-            selected = focused.selected_text if isinstance(focused, Input) else self.screen.get_selected_text()
+            selected = focused.selected_text if isinstance(focused, (Input, HistoryInput)) else self.screen.get_selected_text()
             if selected: self.copy_to_clipboard(selected)
             return
         now = monotonic()

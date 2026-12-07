@@ -4,7 +4,7 @@ from concurrent.futures import Future
 import _support
 from test_live_ui import StubBackend
 from codex_flow.tui import FlowApp
-from textual.widgets._input import Selection
+from textual.widgets.text_area import Selection
 
 
 class CtrlCTest(unittest.IsolatedAsyncioTestCase):
@@ -16,7 +16,7 @@ class CtrlCTest(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(120, 40)) as pilot:
             composer = app._ui('#composer')
             composer.value = 'copy this draft'
-            composer.selection = Selection(0, 4)
+            composer.selection = Selection((0, 0), (0, 4))
             with patch.object(app, 'copy_to_clipboard') as copy:
                 await pilot.press('ctrl+c', 'ctrl+c', 'ctrl+c')
                 self.assertEqual(copy.call_count, 3)
