@@ -564,16 +564,32 @@ class Runtime:
             async with asyncio.TaskGroup() as group:
                 group.create_task(run_probe(0))
                 group.create_task(run_probe(1))
+        except PermissionError as error:
+            raise RuntimeUnavailable(str(error)) from error
         except ExceptionGroup as error:
             _,rest=error.split(LockBusy)
-            if rest is not None: raise
-            slot_busy=True
+            if rest is None:
+                slot_busy=True
+            else:
+                perm,non_perm=error.split(PermissionError)
+                if perm is not None and non_perm is None:
+                    raise RuntimeUnavailable(str(perm.exceptions[0])) from error
+                raise
         for worktree,before in zip(worktrees,befores):
             if await asyncio.to_thread(self.workspace_manager.fingerprint,worktree)!=before:
                 self._append(run_id,{'type':'needs_attention','reason':'compatibility-probe-mutated-workspace'})
                 raise RuntimeUnavailable('Compatibility probe changed its disposable workspace')
         run=self.store.read_run(run_id)
         if run_state(run)!='running': raise RuntimeUnavailable('Parallel probe interrupted by user control')
+        for res in results:
+            if res is not None and (res.outcome=='cancelled' or res.error=='cancelled'):
+                raise RuntimeUnavailable('Parallel probe interrupted by user control')
+        from .resources import subscription_gate_reason
+        gate_errors=('quota-exhausted','rate-limited','subscription-auth-required')
+        probe_error=next((res.error for res in results if res is not None and res.error in gate_errors),None)
+        gate_reason=await asyncio.to_thread(subscription_gate_reason,root=self.root)
+        if probe_error is not None or gate_reason is not None:
+            raise RuntimeUnavailable(probe_error or gate_reason or 'quota-exhausted')
         attempt_ids=[specs[0].attempt_id,specs[1].attempt_id]
         if slot_busy:
             self._append(run_id,{'type':'parallel_compatibility','verified':False,'overlap_proven':False,'capacity':2,

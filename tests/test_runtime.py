@@ -287,6 +287,54 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(event.get('type')=='task_integrated' for event in result.events),2)
         self.store.check_integrity()
 
+    async def test_parallel_probe_quota_exhausted_fails_closed_without_poisoning_gate(self):
+        import asyncio
+        from codex_flow.resources import subscription_gate_reason
+        from codex_flow.runtime import RuntimeUnavailable
+        self._setup_two_disjoint_tasks()
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        arrived=set()
+        both=asyncio.Event()
+        async def quota_runner(spec,context):
+            if spec.compatibility_probe:
+                arrived.add(spec.attempt_id)
+                if len(arrived)==2: both.set()
+                await asyncio.wait_for(both.wait(),timeout=5)
+                return AttemptResult(spec.attempt_id,1,'failed','quota-exhausted')
+            return await self.runner(spec,context)
+        runtime.runner=quota_runner
+        with self.assertRaises((RuntimeUnavailable,ExceptionGroup)):
+            await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        final_run=self.store.read_run(run.run_id)
+        self.assertEqual(run_state(final_run),'needs_attention')
+        self.assertFalse(any(event.get('type')=='parallel_compatibility' for event in final_run.events))
+        self.assertEqual(subscription_gate_reason(root=self.root),'quota-exhausted')
+        self.store.check_integrity()
+
+    async def test_parallel_probe_workspace_mutation_fails_closed(self):
+        from codex_flow.runtime import RuntimeUnavailable
+        self._setup_two_disjoint_tasks()
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        mutated=False
+        original=runtime.runner
+        async def mutating_probe_runner(spec,context):
+            nonlocal mutated
+            if spec.compatibility_probe and not mutated:
+                mutated=True
+                (spec.cwd/'mutated.txt').write_text('dirty\n',encoding='utf-8')
+            return await original(spec,context)
+        runtime.runner=mutating_probe_runner
+        with self.assertRaises((RuntimeUnavailable,ExceptionGroup)):
+            await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        final_run=self.store.read_run(run.run_id)
+        self.assertEqual(run_state(final_run),'needs_attention')
+        self.assertTrue(any(event.get('type')=='needs_attention' and event.get('reason')=='compatibility-probe-mutated-workspace'
+                            for event in final_run.events))
+        self.assertFalse(any(event.get('type')=='parallel_compatibility' for event in final_run.events))
+        self.store.check_integrity()
+
     async def test_manual_resume_uses_exact_existing_candidate_without_reimplementation(self):
         self.plan=replace(self.plan,tasks=(replace(self.plan.tasks[0],check_ids=()),),criteria=(replace(self.plan.criteria[0],manual=True),),checks=())
         runtime,run=await self.start()
