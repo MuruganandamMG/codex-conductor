@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import _support
 from support.repos import git, repository
-from codex_flow.workspace import WorkspaceManager, WorkspaceError, SourceChanged
+import codex_flow.workspace as workspace_mod
+from codex_flow.workspace import WorkspaceManager, WorkspaceError, SourceChanged, _text
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -157,6 +158,63 @@ class WorkspaceTest(unittest.TestCase):
         git(other, "update-index", "--add", "--cacheinfo", "160000," + head + ",sub")
         with self.assertRaisesRegex(WorkspaceError, "submodule"):
             self.manager.capture_baseline(other, str(uuid4()))
+
+    def test_fingerprint_matches_git_write_tree_across_nested_and_edge_names(self):
+        baseline = self.manager.capture_baseline(self.repo, self.run)
+        worker = self.manager.create_worker(self.run, SimpleNamespace(id="tree-order"), baseline.baseline)
+        (worker.root / ".gitignore").write_text("secret.env\nignored_dir/\n", encoding="utf-8")
+        (worker.root / "a").write_bytes(b"file-a\n")
+        (worker.root / "a-").mkdir()
+        (worker.root / "a-" / "f.txt").write_bytes(b"dir-a-dash\n")
+        (worker.root / "a-a").write_bytes(b"file-a-a\n")
+        (worker.root / "a-b").mkdir()
+        (worker.root / "a-b" / "f.txt").write_bytes(b"dir-a-b\n")
+        (worker.root / "a0").write_bytes(b"file-a0\n")
+        (worker.root / "b").mkdir()
+        (worker.root / "b" / "x.txt").write_bytes(b"dir-b\n")
+        (worker.root / "sub" / "deep").mkdir(parents=True)
+        (worker.root / "sub" / "deep" / "bin.dat").write_bytes(bytes(range(256)))
+        (worker.root / "ignored_dir").mkdir()
+        (worker.root / "ignored_dir" / "nested.txt").write_bytes(b"ignored")
+        (worker.root / "secret.env").write_bytes(b"secret")
+
+        commit = self.manager.checkpoint(worker, "nested-edge-names")
+        self.assertEqual(
+            self.manager.fingerprint(worker),
+            _text(worker.repository, "rev-parse", commit + "^{tree}"),
+        )
+
+        # Empty worktree matches Git's empty tree SHA-1.
+        empty_repo = self.tmp / "empty-src"
+        empty_repo.mkdir()
+        git(empty_repo, "init", "-q")
+        empty_baseline = self.manager.capture_baseline(empty_repo, str(uuid4()))
+        empty_worker = self.manager.create_worker(empty_baseline.run_id, SimpleNamespace(id="empty"), empty_baseline.baseline)
+        self.assertEqual(
+            self.manager.fingerprint(empty_worker),
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        )
+
+    def test_fingerprint_avoids_git_object_writes_and_per_file_hash_object(self):
+        baseline = self.manager.capture_baseline(self.repo, self.run)
+        worker = self.manager.create_worker(self.run, SimpleNamespace(id="no-writes"), baseline.baseline)
+        (worker.root / "extra.txt").write_bytes(b"hello\n")
+
+        seen_subcommands = []
+        original_git = workspace_mod._git
+
+        def spy_git(repo, *args, **kwargs):
+            if args:
+                seen_subcommands.append(args[0])
+            return original_git(repo, *args, **kwargs)
+
+        with patch.object(workspace_mod, "_git", side_effect=spy_git):
+            tree = self.manager.fingerprint(worker)
+
+        self.assertEqual(len(tree), 40)
+        self.assertNotIn("hash-object", seen_subcommands)
+        self.assertNotIn("write-tree", seen_subcommands)
+        self.assertNotIn("commit-tree", seen_subcommands)
 
 
 if __name__ == "__main__":

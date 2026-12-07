@@ -79,6 +79,65 @@ def _dump(path, value):
     os.replace(temporary, path)
 
 
+def _tracked_modes(repo: Path) -> dict[str, str]:
+    """Return index-recorded Git file modes keyed by repository-relative path."""
+    tracked: dict[str, str] = {}
+    for row in _git(repo, "ls-files", "--stage", "-z").split(b"\0"):
+        if row:
+            meta, name = row.split(b"\t", 1)
+            tracked[name.decode()] = meta.split()[0].decode()
+    return tracked
+
+
+def _git_tree_hash(root: Path, inputs: list[str], tracked_modes: dict[str, str]) -> str:
+    """Compute the Git tree SHA-1 for working-tree inputs without writing Git objects."""
+    tree_root: dict[str, tuple] = {}
+    for name in inputs:
+        path = root / name
+        if not path.exists():
+            if path.is_symlink():
+                raise WorkspaceError(f"Unsupported snapshot input: {path}")
+            continue
+        if not path.is_file() or _reparse(path):
+            raise WorkspaceError(f"Unsupported snapshot input: {path}")
+        data = path.read_bytes()
+        blob_digest = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).digest()
+        mode = ("100755" if path.stat().st_mode & 0o111 else "100644") if os.name != "nt" else tracked_modes.get(name, "100644")
+        parts = name.split("/")
+        node = tree_root
+        for part in parts[:-1]:
+            child = node.get(part)
+            if child is None:
+                child_dict: dict[str, tuple] = {}
+                node[part] = (True, child_dict)
+                node = child_dict
+            else:
+                if not child[0]:
+                    raise WorkspaceError(f"Path conflict between file and directory: {name}")
+                node = child[1]
+        if parts[-1] in node and node[parts[-1]][0]:
+            raise WorkspaceError(f"Path conflict between file and directory: {name}")
+        node[parts[-1]] = (False, mode, blob_digest)
+
+    def _hash_node(node: dict[str, tuple]) -> bytes:
+        chunks = []
+        for entry_name, item in sorted(
+            node.items(),
+            key=lambda kv: (kv[0] + "/") if kv[1][0] else kv[0],
+        ):
+            if item[0]:
+                entry_mode = "40000"
+                digest = _hash_node(item[1])
+            else:
+                entry_mode = item[1]
+                digest = item[2]
+            chunks.append(f"{entry_mode} {entry_name}\0".encode("utf-8") + digest)
+        body = b"".join(chunks)
+        return hashlib.sha1(f"tree {len(body)}\0".encode("ascii") + body).digest()
+
+    return _hash_node(tree_root).hex()
+
+
 class WorkspaceManager:
     def __init__(self, runtime_root: Path, *, checkout_root: Path | None = None):
         self.root = _safe_path(runtime_root)
@@ -149,23 +208,31 @@ class WorkspaceManager:
             raise WorkspaceError("Provision submodule inputs separately; submodules are unsupported")
         if any(row and row.split(b"\t", 1)[0].split()[-1] != b"0" for row in stages):
             raise WorkspaceError("Resolve unmerged index entries before capture")
-        for current, directories, files in os.walk(repo, followlinks=False):
-            current = Path(current)
-            if current != repo and (".git" in directories or ".git" in files):
-                raise WorkspaceError(f"Remove or provision nested repository separately: {current}")
-            for name in list(directories):
-                path = current / name
-                if name == ".git":
-                    directories.remove(name)
-                    continue
-                if _reparse(path):
-                    raise WorkspaceError(f"Symlink/junction/outside-root input is unsupported: {path}")
-                ignored = _git(repo, "check-ignore", "-q", "--", str(path), check=False)
-                if ignored.returncode == 0:
-                    directories.remove(name)
-            for name in files:
-                if name != ".git" and _reparse(current / name):
-                    raise WorkspaceError(f"Symlink/outside-root input is unsupported: {current / name}")
+        pending = [repo]
+        while pending:
+            next_candidates = []
+            for current in pending:
+                with os.scandir(current) as it:
+                    entries = list(it)
+                if current != repo and any(entry.name == ".git" for entry in entries):
+                    raise WorkspaceError(f"Remove or provision nested repository separately: {current}")
+                for entry in entries:
+                    if entry.name == ".git":
+                        continue
+                    path = Path(entry.path)
+                    if _reparse(path):
+                        label = "Symlink/junction/outside-root" if entry.is_dir(follow_symlinks=False) else "Symlink/outside-root"
+                        raise WorkspaceError(f"{label} input is unsupported: {path}")
+                    if entry.is_dir(follow_symlinks=False):
+                        next_candidates.append((path, path.relative_to(repo).as_posix()))
+            if not next_candidates:
+                break
+            payload = b"\0".join(rel.encode("utf-8") for _, rel in next_candidates) + b"\0"
+            ignored = _git(repo, "check-ignore", "-z", "--stdin", data=payload, check=False)
+            if ignored.returncode not in (0, 1):
+                raise WorkspaceError(f"Git check-ignore failed: {ignored.stderr.decode('utf-8', 'replace').strip()}")
+            ignored_set = {p.decode("utf-8") for p in ignored.stdout.split(b"\0") if p}
+            pending = [path for path, rel in next_candidates if rel not in ignored_set]
         return repo
 
     def _inputs(self, repo):
@@ -195,20 +262,32 @@ class WorkspaceManager:
         with tempfile.TemporaryDirectory(prefix="index-", dir=self.root) as temporary:
             env = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
             _git(repo, "read-tree", "--empty", env=env)
-            records = []
-            tracked = {}
-            for row in _git(repo, "ls-files", "--stage", "-z").split(b"\0"):
-                if row:
-                    meta, name = row.split(b"\t", 1)
-                    tracked[name.decode()] = meta.split()[0].decode()
+            tracked = _tracked_modes(repo)
+            items = []
+            batch_names = []
             for name in self._inputs(repo):
                 path = repo / name
                 if not path.exists():
                     continue
                 if not path.is_file() or _reparse(path):
                     raise WorkspaceError(f"Unsupported snapshot input: {path}")
-                blob = _git(repo, "hash-object", "-w", "--stdin", data=path.read_bytes()).strip()
                 mode = ("100755" if path.stat().st_mode & 0o111 else "100644") if os.name != "nt" else tracked.get(name, "100644")
+                items.append((name, path, mode))
+                if "\n" not in name and "\r" not in name and not name.startswith('"'):
+                    batch_names.append(name)
+            batched_blobs = {}
+            if batch_names:
+                payload = "\n".join(batch_names).encode("utf-8") + b"\n"
+                stdout = _git(repo, "hash-object", "-w", "--no-filters", "--stdin-paths", data=payload)
+                oids = [line for line in stdout.splitlines() if line]
+                if len(oids) != len(batch_names):
+                    raise WorkspaceError("Unexpected git hash-object output count")
+                batched_blobs = dict(zip(batch_names, oids))
+            records = []
+            for name, path, mode in items:
+                blob = batched_blobs.get(name)
+                if blob is None:
+                    blob = _git(repo, "hash-object", "-w", "--stdin", data=path.read_bytes()).strip()
                 records.append(mode.encode() + b" " + blob + b"\t" + name.encode() + b"\0")
             _git(repo, "update-index", "-z", "--index-info", data=b"".join(records), env=env)
             tree = _git(repo, "write-tree", env=env).decode().strip()
@@ -390,10 +469,19 @@ class WorkspaceManager:
             raise WorkspaceError("Workspace ownership record does not match")
         if worker and not workspace.worker_task:
             raise WorkspaceError("Restore is restricted to owned worker workspaces")
-        if Path(_text(workspace.root, "rev-parse", "--show-toplevel")).resolve() != expected:
+        rev_lines = _text(
+            workspace.root,
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+        ).splitlines()
+        if len(rev_lines) != 3:
+            raise WorkspaceError("Unexpected rev-parse output for workspace")
+        toplevel, gitdir, common = (Path(p).resolve() for p in rev_lines)
+        if toplevel != expected:
             raise WorkspaceError("Owned directory is not a worktree root")
-        gitdir = Path(_text(workspace.root, "rev-parse", "--absolute-git-dir")).resolve()
-        common = Path(_text(workspace.root, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
         if not gitdir.is_relative_to(common / "worktrees"):
             raise WorkspaceError("Operation requires a managed linked worktree")
         if hashlib.sha256(str(common).encode()).hexdigest() != workspace.repository_identity:
@@ -404,7 +492,8 @@ class WorkspaceManager:
         with self._lock(workspace.repository):
             self._owned(workspace)
             before = self._source_fingerprint(workspace.root)
-            tree, _ = self._snapshot(workspace.root)
+            self._validate_repo(workspace.root)
+            tree = _git_tree_hash(workspace.root, self._inputs(workspace.root), _tracked_modes(workspace.root))
             if before != self._source_fingerprint(workspace.root):
                 raise SourceChanged("Worker changed while fingerprinting")
             return tree
