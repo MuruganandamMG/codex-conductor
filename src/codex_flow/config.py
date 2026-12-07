@@ -55,8 +55,9 @@ def _policy(previous: ExecutionPolicy, values: dict[str, object], *, project: bo
         values["allowed_tools"] = tuple(sorted(set(tools)))
     policy = replace(previous, **values)
     if project and (
-        (policy.allow_quick and not previous.allow_quick) or
-        not set(policy.allowed_tools).issubset(previous.allowed_tools)
+        (policy.allow_quick and not previous.allow_quick)
+        or (policy.gemini_assistance and not previous.gemini_assistance)
+        or not set(policy.allowed_tools).issubset(previous.allowed_tools)
     ):
         raise ValueError("Project configuration cannot widen execution policy")
     return policy

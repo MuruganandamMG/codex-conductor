@@ -43,12 +43,27 @@ class ExecutionPolicy:
     auth_mode: Literal["chatgpt"] = "chatgpt"
     allow_quick: bool = False
     allowed_tools: tuple[str, ...] = ()
+    gemini_assistance: bool = False
+    gemini_model: str = ""
 
     def __post_init__(self) -> None:
         if self.provider != "openai" or self.auth_mode != "chatgpt":
             raise ValueError("Execution requires the OpenAI provider and CLI-managed ChatGPT authentication")
         if not isinstance(self.allow_quick, bool):
             raise ValueError("policy.allow_quick must be a boolean")
+        if not isinstance(self.gemini_assistance, bool):
+            raise ValueError("policy.gemini_assistance must be a boolean")
+        if not isinstance(self.gemini_model, str):
+            raise ValueError("policy.gemini_model must be a string")
+        if self.gemini_model:
+            if (
+                not self.gemini_model.startswith("gemini-")
+                or len(self.gemini_model) <= len("gemini-")
+                or any(char.isspace() or ord(char) < 32 for char in self.gemini_model)
+            ):
+                raise ValueError("policy.gemini_model must be a valid Gemini model identifier")
+        elif self.gemini_assistance:
+            raise ValueError("policy.gemini_model is required when policy.gemini_assistance is enabled")
 
 
 @dataclass(frozen=True, slots=True)

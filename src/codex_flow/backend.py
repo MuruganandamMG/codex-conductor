@@ -46,6 +46,7 @@ class FlowBackend:
         self.ask = ask
         self._auto_approve_repo = None
         self._model_overrides = {}
+        self._hybrid_overrides = {}
         self._chat_models = {}
         self.run_id = None
         self.history = []
@@ -143,7 +144,7 @@ class FlowBackend:
             spec = item['spec']
             identity = spec['attempt_id']
             tags = dict(run_id=run.run_id,task_id=item['task_id'],attempt_id=identity,stage=spec['selection']['role'],
-                        provider='codex',agent_id=identity,parent_agent_id='controller')
+                        provider='antigravity' if spec['selection'].get('provider')=='antigravity' else 'codex',agent_id=identity,parent_agent_id='controller')
             state = terminal.get(identity,{}).get('outcome','running')
             if self._attempt_status.get(identity) != state:
                 self._attempt_status[identity] = state
@@ -436,7 +437,8 @@ class FlowBackend:
             if self._has_unresolved_run():
                 raise ValueError('Resolve or cancel the current run before starting another change.')
             runtime = self._runtime() if self.planner is None else self.runtime
-            config = load_config(self.repo, {'roles': self._model_overrides.get(self.repo, {})})
+            config = load_config(self.repo, {'roles': self._model_overrides.get(self.repo, {}),
+                'policy': self._hybrid_overrides.get(self.repo, {})})
             auto_approve = self.auto_approve
             run = await start_run(self.repo, request, config, store=self.store, runtime_root=self.root,
                                   workspace_manager=self.manager, runtime=runtime, planner=self.planner)
@@ -543,6 +545,12 @@ class FlowBackend:
         if len(line.encode('utf-8')) > 1024 * 1024: raise ValueError('Input exceeds 1 MiB')
         if not line.startswith('/'): return await self._question(line)
         command, _, tail = line[1:].partition(' ')
+        if command == 'hybrid':
+            mode=tail.strip().lower()
+            if mode not in ('on','off'): raise ValueError('Use /hybrid on or /hybrid off.')
+            self._hybrid_overrides[self.repo]={'gemini_assistance':mode=='on', 'gemini_model':'gemini-4-hydrogen-medium'}
+            self.publish({'type':'notice','message':'Gemini planning and review advice '+('enabled' if mode=='on' else 'disabled')+' for new runs in this project session. Codex implements and verifies the work.'})
+            return
         if command == 'permissions':
             return self._set_permissions(tail.strip())
         if command == 'run': return await self._plan(tail)
@@ -710,6 +718,7 @@ No text is sent to an active worker terminal.
 
 /model                        Set the model and reasoning effort by stage
 /permissions                  Choose how new plans are approved
+/hybrid on|off               Gemini via agy planning and review for new runs (medium effort)
 /permissions auto-approve     Auto-approve new validated plans for this project and session
 /permissions manual            Require approval for new plans
 /plan                         Inspect the complete current plan and exact hash

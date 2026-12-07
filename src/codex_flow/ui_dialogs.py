@@ -228,7 +228,6 @@ class ActionsDialog(Dialog):
                     yield Button('View details', id='menu-details', compact=True)
                 yield Button('Saved runs', id='menu-runs', compact=True)
                 yield Button('Model settings', id='menu-models', compact=True)
-                yield Button('Open agy terminal', id='menu-agy', compact=True)
                 yield Button('View agents', id='menu-agents', compact=True)
                 yield Button('Plan permissions', id='menu-permissions', compact=True)
             yield Button('Back', id='back', compact=True)

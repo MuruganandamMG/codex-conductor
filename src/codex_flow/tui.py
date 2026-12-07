@@ -256,7 +256,6 @@ class FlowApp(App):
     Screen.compact.needs-decision #overview { max-height: 3; margin-bottom: 0; }
     Screen.compact #ui-conversation { display: block; }
     Screen.compact #ui-models, Screen.compact #ui-runs { display: none; }
-    Screen.compact #ui-agy { display: none; }
     Screen.compact #compose-row { margin: 0 1; }
     Screen.compact #toolbar { padding: 0 1; }
     Screen.compact #shortcuts { padding: 0 2; }
@@ -315,7 +314,6 @@ class FlowApp(App):
             for identity, label in (
                 ('project', 'Project'), ('runs', 'Saved runs'), ('models', 'Models'),
                 ('more', 'Run actions'), ('activity', 'Activity'), ('conversation', 'Conversation'),
-                ('agy', 'Open agy'),
             ):
                 yield Button(label, id='ui-'+identity, classes='toolbar-button')
         with Horizontal(id='workspace'):
@@ -359,7 +357,6 @@ class FlowApp(App):
         self._main_screen=self.screen
         self._ui('#overview').border_title = 'Activity / stages'
         self._ui('#composer').border_title = ''
-        self._ui('#ui-agy').tooltip = 'Open a separate agy terminal for this project. Not managed by the current pipeline.'
         self._notice('Ask about your project, or describe a change to prepare a plan. Progress appears in Activity.')
         self._update_activity_view()
         self._refresh_status()
@@ -514,7 +511,6 @@ class FlowApp(App):
             composer.focus()
             self._send_message(composer)
         elif action=='activity': self.action_toggle_activity()
-        elif action=='agy': self.run_worker(self.open_agy(), group='agy-launch', exclusive=True)
         elif action=='conversation': self.action_show_conversation()
         elif action=='more': self.action_more_actions()
         elif action=='models': self.run_worker(self.action_models(), group='model-settings', exclusive=True)
@@ -533,7 +529,7 @@ class FlowApp(App):
             else: self.action_zoom()
         elif action=='agents':
             lines=['Execution providers','Codex · enabled, capability-checked CLI execution',
-                   'Antigravity · separate agy terminal available; managed pipeline execution unavailable',
+                   'Gemini via agy · planning and review advice · /hybrid on or off',
                    '\nFlow controller → stage agents / isolated workers']
             for card in self.live.cards.values():
                 if card.agent_id:
@@ -555,7 +551,7 @@ class FlowApp(App):
         def choose(action):
             if action is None:
                 self.action_composer()
-            elif action in ('details', 'agents', 'permissions', 'models', 'runs', 'agy') or run_id == self.live.run_id:
+            elif action in ('details', 'agents', 'permissions', 'models', 'runs') or run_id == self.live.run_id:
                 self._run_ui_action(action)
             else:
                 self._notice('The selected run changed. Open More again to choose an action.')
@@ -849,15 +845,6 @@ class FlowApp(App):
     def action_toggle_stages(self):
         self._show_all_stages = not self._show_all_stages
         self._refresh_stage_visibility()
-
-    async def open_agy(self):
-        from .agy_session import open_session
-        try:
-            await asyncio.to_thread(open_session, self.backend.repo)
-        except (OSError, ValueError) as error:
-            self._notice(str(error))
-        else:
-            self._notice('Opened agy in a separate terminal for this project (medium effort). Its work is independent of this managed pipeline.')
 
     def action_activity_tools(self):
         self._activity_tools = not self._activity_tools
