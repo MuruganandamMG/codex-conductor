@@ -25,7 +25,7 @@ Python runs the controller. Textual renders the interface. Git provides managed 
 | Capability | In practice |
 | --- | --- |
 | **One persistent input** | Ask questions or describe changes without choosing a chat/run mode. Use ↑ / ↓ to recall session history. |
-| **Activity on demand** | Open Activity to see planning, workers, checks, repair, review, and integration. Each stage shows whether it is queued, running, blocked, or finished. |
+| **Activity at a glance** | Follow current work on the left, with plain summaries and clear next actions. Open technical details only when needed. |
 | **Structured status first** | See the current task, command or file when available, check outcomes, and repair iteration. Open raw logs on demand. |
 | **Click-based approval** | Review the proposed work and choose Approve plan. Flow carries the exact hash automatically; writable workers wait for that decision. |
 | **Project and run pickers** | Browse project folders and select saved runs through the UI. |
@@ -47,29 +47,28 @@ This is a workflow illustration, not a recording or evidence of a completed run.
 
 You need **Windows**, **Python 3.12+**, **Git**, and **Codex CLI 0.172.0** with an existing CLI-managed ChatGPT sign-in. State storage requires a local fixed volume with persistent Windows ACL support. Windows Terminal is the recommended host.
 
-From PowerShell:
+Install once from Command Prompt or PowerShell:
 
-```powershell
+```cmd
+python -m pip install --user pipx
+python -m pipx ensurepath
 git clone https://github.com/MuruganandamMG/codex-conductor.git
 cd codex-conductor
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-ui.lock
-.\.venv\Scripts\python.exe -m pip install --no-deps -e .
-.\.venv\Scripts\codex-flow.exe
+python -m pipx install .
 ```
 
-Choose **Project** in the terminal, browse to your project folder, and select **Use this folder**. Then ask a question or describe a change. There is no need to type a path flag or select a chat/run mode.
+Open a new terminal in any project folder and run `flow`. To switch folders from the terminal UI, choose **Project**.
 
-These steps install the checkout into a local environment. For a persistent `codex-flow` command on PATH, offline wheels, or an isolated external Python runtime, follow the [owned installation guide](docs/guide.md#installing-flow). After updating an existing checkout or installation, restart Flow to load the updated UI.
+Both `flow` and `codex-flow` are available to your Windows account. After pulling updates, run `python -m pipx install --force .` from the checkout. To remove the installation, run `python -m pipx uninstall codex-flow`. For offline wheels or an installation that also installs the Codex skill, see the [owned installation guide](docs/guide.md#installing-flow).
 
-The Codex version is checked explicitly. If you update Codex CLI, run `.\.venv\Scripts\codex-flow.exe doctor --repo 'D:\My Project'` before starting a run. If it reports an unsupported version, keep using the verified CLI 0.172.0 or report the new version and diagnostic category in a [compatibility issue](https://github.com/MuruganandamMG/codex-conductor/issues); Flow must be updated and verified before it can use that CLI. Model turns and live probes can consume account capacity. Flow uses the CLI-managed ChatGPT route, with no API-key fallback.
+If you update Codex CLI, run `flow doctor` in your project folder before starting a run. If it reports an unsupported version, keep using the verified CLI 0.172.0 or report the version and diagnostic category in a [compatibility issue](https://github.com/MuruganandamMG/codex-conductor/issues). Model turns and live probes can consume account capacity. Flow uses the CLI-managed ChatGPT route.
 
 ## Your first change
 
 1. **Describe the work.** Type `Add regression tests for login` in the input bar. Flow prepares a plan.
 2. **Review the scope.** Choose **Review plan** and inspect the tasks, file scopes, and checks in the review dialog.
 3. **Approve that plan.** Choose **Approve plan**. Flow binds the decision to the exact displayed plan; you do not need to copy a hash or type a command.
-4. **Follow the run.** Open **Activity** to see live stages and worker output. Run notices appear above the conversation.
+4. **Follow the run.** Use **Activity** to see current work, progress, and anything needing your attention. Conversation stays on the right on wide terminals.
 5. **Review the candidate.** Choose **View patch** or **View report** when the changes are ready. Applying the patch to your source checkout is your next decision.
 
 A question such as `How is login tested?` returns an inline read-only answer instead of opening a change pipeline.
@@ -86,17 +85,17 @@ A question such as `How is login tested?` returns an inline read-only answer ins
 | --- | --- |
 | **Project** | Browse folders and select the project to work on. |
 | **Open run** | Select a saved run for the current project. |
-| **Activity** | Show or hide the stage list and live worker output. |
+| **Activity** | View current work and progress; switch tabs on compact terminals. |
 | **Models** | Choose the model and reasoning effort for new work. |
-| **More** | Find run controls, review actions, plan permissions, and agent details. |
+| **Run actions** | Find saved runs, model settings, review actions, plan permissions, and agent details. |
 | **Review plan** | Read requirements, tasks, file scopes, risks, dependencies, and checks. **Approve plan** approves that exact snapshot. |
-| **Retry / Resume** | Retry eligible planning failures or reconcile and continue an approved run. |
-| **Pause / Cancel** | Request a run-wide pause or safe cancellation. |
-| **View patch / View report** | Open the candidate patch or JSON evidence report. |
+| **Retry planning / Resume / Continue** | Retry eligible planning failures or continue an approved run, according to its current state. |
+| **Pause / Stop work** | Request a run-wide pause or safe cancellation. Stopping is confirmed by the controller. |
+| **View changes / View report** | Open the proposed patch or JSON evidence report. |
 | **Record manual decision** | Select a manual criterion or finding and enter evidence or a waiver reason. Flow supplies the candidate identity. |
 | **Choose configuration** | Browse to a configuration file. A revised plan requires renewed review. |
 
-With **Activity** open, select a stage or agent to inspect its command, file, checks, and reported parent. Choose **Raw output** to see the process stream. The conversation and message input stay visible while you inspect workers or reports.
+The terminal uses warm paper surfaces, dark text, coral actions, and blue focus indicators. On wide terminals, **Activity** is on the left and **Conversation** is on the right, with the message box inside Conversation. Below 100 columns, use the **Activity** and **Conversation** tabs; drafts stay when you switch. Activity shows a welcome state before work starts, readable summaries during work, and clear actions when a decision is needed. **All steps** reveals upcoming steps and reported subtasks; **Details** shows internal context, and **Technical log** shows recent process output. **Follow current** returns from an earlier selected step to active work; **Latest output** scrolls the current view to its latest entry.
 
 Flow binds decisions to the selected run, plan hash, and candidate. Updates preserve your draft and scrollback. The stage selection follows active work until you choose a stage. Messages rewrap when you resize the terminal.
 
@@ -109,12 +108,13 @@ The same inspector handles planning, execution, checks, repair, review, and inte
 | **↑ / ↓** | Recall previous input; return to your unfinished draft after the newest entry |
 | **F6 / Shift+F6** | Select the next / previous stage or agent |
 | **F2** | Toggle structured status and raw output |
-| **F3 / Esc** | Expand the inspector / return to the split view |
+| **F3 / Esc** | Hide step list / return to progress view |
 | **F4** | Focus the input bar |
 | **F7** | Return the inspector to its latest output |
 | **F8** | Open model settings |
 | **F9** | Show or hide Activity |
-| **F10** | Open More |
+| **F10** | Open Run actions |
+| **Ctrl+C** | Copy selected text in the message box. Outside Conversation, request a stop; three quick presses close safely. |
 | **Page Up / Down** | Scroll the focused inspector or conversation |
 | **Ctrl+Page Up / Down** | Load older / newer retained log pages |
 | **Ctrl+P / Ctrl+X** | Request a run-wide pause / cancellation |
@@ -183,6 +183,15 @@ The [UI controls verification record](docs/verification/2026-12-02-ui-controls.m
 **Implemented:** the unified Textual terminal, folder and run pickers, plan approval and manual-decision forms, default stage cards, input recall, reported agent relationships, inline Q&A, managed execution, bounded repair/review, candidate export, and owned installation tooling.
 
 **Planned:** Antigravity execution, disk/worktree usage views, cleanup, and unified maintenance commands. Saved runs are already available through **Open run** in the terminal.
+
+### macOS and Linux support
+
+Deferred until the port is requested.
+
+- [ ] Discover and verify native Codex CLI installations on macOS and Linux.
+- [ ] Add private state storage and process-owned locks for both platforms.
+- [ ] Add worker process containment, cancellation, and crash recovery.
+- [ ] Test installation, launcher discovery, and the full run lifecycle on Windows, macOS, and Linux.
 
 To work on the project, see [development instructions](docs/guide.md#development-and-roadmap). To regenerate the visual assets, install Pillow in a development environment and run `python docs/render_readme.py`; Pillow is not a runtime dependency.
 

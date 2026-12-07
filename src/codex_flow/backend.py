@@ -238,6 +238,13 @@ class FlowBackend:
             chat = model, effort
         return repo, roles, chat
 
+    def model_catalog(self, repo):
+        from .capabilities import probe_environment
+        from .config import load_config
+
+        report = probe_environment(repo, load_config(repo, {}), live=True, include_hidden=False)
+        return report.catalog_pairs, report.failure
+
     async def handle_action(self,action,run_id=None,**values):
         """Typed UI requests bind human decisions to their displayed run/candidate."""
         from . import controller
@@ -252,17 +259,31 @@ class FlowBackend:
             repo = values['repo']
             if repo != self.repo:
                 raise ValueError('Project changed. Reopen model settings for the current project.')
-            role, tier = values['role'], values['tier']
-            candidate = ModelCandidate(values['model'], values['effort'])
-            if candidate.model.startswith('-'):
-                raise ValueError('Enter an exact model ID.')
-            if role == 'conversation':
-                self._chat_models[repo] = candidate.model, candidate.effort
-            else:
-                roles = self._model_overrides.get(repo, {})
-                pool = [{'model': candidate.model, 'effort': candidate.effort}]
-                self._model_overrides[repo] = {**roles, role: {**roles.get(role, {}), tier: pool}}
-            self.publish({'type': 'answer', 'message': f'Model set for {role}: {candidate.model} ({candidate.effort}).'})
+            changes = values.get('changes')
+            if changes is None:
+                changes = [values]  # Keep existing single-entry callers working.
+            validated = []
+            for change in changes:
+                role, tier = change['role'], change['tier']
+                if role not in ('conversation', 'exploration', 'planning', 'implementation', 'repair', 'review'):
+                    raise ValueError('Choose a supported model stage.')
+                if tier not in ('normal', 'strong') or (role == 'conversation' and tier != 'normal'):
+                    raise ValueError('Choose a supported routing tier.')
+                candidate = ModelCandidate(change['model'], change['effort'])
+                if candidate.model.startswith('-'):
+                    raise ValueError('Enter an exact model ID.')
+                validated.append((role, tier, candidate))
+            # Validate the complete batch before committing any session overrides.
+            roles = self._model_overrides.get(repo, {}).copy()
+            for role, tier, candidate in validated:
+                if role == 'conversation':
+                    self._chat_models[repo] = candidate.model, candidate.effort
+                else:
+                    pool = [{'model': candidate.model, 'effort': candidate.effort}]
+                    roles[role] = {**roles.get(role, {}), tier: pool}
+            if validated:
+                self._model_overrides[repo] = roles
+                self.publish({'type': 'answer', 'message': f'Applied {len(validated)} model setting(s) for this project session.'})
             return
         if action == 'project':
             if self._busy or self._chat_cancellations: raise ValueError('Finish or cancel current work before changing projects.')

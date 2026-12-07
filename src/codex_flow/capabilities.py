@@ -227,7 +227,7 @@ def pin_credential_store(prefix, effective):
     return [*prefix, "-c", "cli_auth_credentials_store=" + json.dumps(store)]
 
 
-async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
+async def metadata(prefix, cwd, env, *, catalog=False, include_hidden=True, cancel_event=None):
     # Only initialization and read requests exist in this client.
     config = {}
     pairs = set()
@@ -292,7 +292,7 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
                 check_route(config, resolved=True)
                 cursor = None
                 for i in range(8):
-                    page = request(4 + i, "model/list", {"limit": 100, "cursor": cursor, "includeHidden": True,
+                    page = request(4 + i, "model/list", {"limit": 100, "cursor": cursor, "includeHidden": include_hidden,
                                                          "modelProvider": "openai"})
                     for model in page["data"]:
                         for effort in model["supportedReasoningEfforts"]:
@@ -317,7 +317,7 @@ async def metadata(prefix, cwd, env, *, catalog=False, cancel_event=None):
     return config, requirements, tuple(sorted(pairs))
 
 
-def probe_environment(repo: Path, config: RunConfig, live: bool = False) -> CapabilityReport:
+def probe_environment(repo: Path, config: RunConfig, live: bool = False, *, include_hidden=True) -> CapabilityReport:
     repo = repo.resolve()
     candidates = {(c.model, c.effort): c for role in config.roles.values() for c in (*role.normal, *role.strong)}
     report = CapabilityReport(candidates=tuple(replace(c, status="unverified", evidence=None)
@@ -339,7 +339,7 @@ def probe_environment(repo: Path, config: RunConfig, live: bool = False) -> Capa
                 effective, _, _ = await metadata(prefix, repo, env)
                 prefix = pin_credential_store(prefix, effective)
                 await verify_login(prefix, repo, env)
-                return await metadata(prefix, repo, env, catalog=True)
+                return await metadata(prefix, repo, env, catalog=True, include_hidden=include_hidden)
             _, _, pairs = asyncio.run(read_metadata())
             report = replace(report, provider="openai", auth_mode="chatgpt", catalog_pairs=pairs)
     except Unavailable as error:

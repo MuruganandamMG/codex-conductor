@@ -12,9 +12,12 @@ def safe_text(value):
                    else ('\\x1b' if c == '\x1b' else '') for c in text).replace('\r', '')
 
 
-TITLES = {'planning': 'Planning', 'implementation': 'Worker', 'repair': 'Debugging / Repair',
-          'checks': 'Debugging / Checks', 'review': 'Review', 'integration': 'Integration',
+TITLES = {'planning': 'Planning', 'implementation': 'Make changes', 'checks': 'Check work',
+          'repair': 'Fix issues', 'review': 'Review changes', 'integration': 'Prepare changes',
           'conversation': 'Conversation', 'deployment': 'Deployment', 'deploy': 'Deployment'}
+
+CHECK_STATES = ('passed', 'failed', 'running', 'interrupted', 'unavailable')
+STATE_LABELS = {'queued': 'Not started', 'running': 'In progress', 'completed': 'Completed', 'failed': 'Failed'}
 
 STAGE_ORDER = ('conversation', 'planning', 'implementation', 'checks', 'repair', 'review',
                'integration', 'deployment', 'deploy')
@@ -46,14 +49,42 @@ class Card:
         owner={'codex':'Codex','antigravity':'Antigravity','flow':'Flow'}.get(self.provider,self.provider)
         return f'{TITLES.get(self.stage, self.stage)} · {owner} · {self.task_id}'
 
+    def summary_lines(self):
+        state_key = safe_text(self.state).strip()
+        status = STATE_LABELS.get(state_key, state_key.replace('_', ' ').capitalize() if state_key else 'Unknown')
+        message = safe_text(self.message).strip()
+        lines = [f'{status}: {message}' if message and message.casefold() != status.casefold() else status]
+        file_path = safe_text(self.file).strip()
+        if file_path and file_path != '—':
+            lines.append(f'File: {file_path}')
+        if self.checks:
+            parts = [f'{count} {kind}' for kind in CHECK_STATES
+                     if (count := sum(value == kind for value in self.checks.values()))]
+            lines.append('Checks: ' + (' · '.join(parts) if parts else f'{len(self.checks)} reported'))
+        elif self.stage == 'checks' and state_key == 'queued':
+            lines.append('Checks: Not started')
+        return lines
+
+    def technical_lines(self):
+        counts = {kind: sum(v == kind for v in self.checks.values()) for kind in CHECK_STATES}
+        checks_summary = ' · '.join(f'{counts[kind]} {kind}' for kind in CHECK_STATES)
+        state_text = safe_text(self.state).upper()
+        message_text = safe_text(self.message)
+        command_text = safe_text(self.command)
+        cwd_text = safe_text(self.cwd)
+        file_text = safe_text(self.file)
+        attempt_text = safe_text(self.attempt_id)
+        agent_text = safe_text(self.agent_id)
+        parent_text = safe_text(self.parent_agent_id)
+        return [f'{state_text}  {message_text}',
+                f'Command: {command_text}' if command_text else f'Worktree: {cwd_text or "—"}',
+                f'File: {file_text or "—"}',
+                f'Checks: {checks_summary}',
+                f'Repair iteration: {len(self.attempts)}' if self.stage == 'repair' else f'Attempt: {attempt_text or "—"}',
+                f'Agent: {agent_text or "not reported"} · Parent: {parent_text or "not reported"}']
+
     def lines(self):
-        counts = {kind: sum(v == kind for v in self.checks.values()) for kind in ('passed', 'failed', 'running')}
-        return [f'{self.state.upper()}  {self.message}',
-                f'Command: {self.command}' if self.command else f'Worktree: {self.cwd or "—"}',
-                f'File: {self.file or "—"}',
-                f'Checks: {counts["passed"]} passed · {counts["failed"]} failed · {counts["running"]} running',
-                f'Repair iteration: {len(self.attempts)}' if self.stage == 'repair' else f'Attempt: {self.attempt_id or "—"}',
-                f'Agent: {self.agent_id or "not reported"} · Parent: {self.parent_agent_id or "not reported"}']
+        return self.technical_lines()
 
     def preview(self):
         if self.raw_mode:
@@ -168,6 +199,55 @@ class LiveState:
             card.state = 'running'
         message = event.get('message') or event.get('command') or event.get('check_id')
         if message: card.milestones.append(safe_text(message))
+
+    def plan_summary(self):
+        if not self.plan:
+            return 'No plan yet.'
+        lines = [
+            'Approval allows work to start only within the listed write scopes.',
+            '',
+            'Requirements',
+        ]
+        requirements = self.plan.get('requirements') or []
+        if requirements:
+            for item in requirements:
+                desc = safe_text(item.get('description', '') if isinstance(item, dict) else item).strip()
+                if desc:
+                    lines.append(f'• {desc}')
+        else:
+            lines.append('• None listed.')
+
+        lines.extend(('', 'Planned work'))
+        tasks = self.plan.get('tasks') or []
+        if tasks:
+            for task in tasks:
+                if not isinstance(task, dict):
+                    lines.append(f'• {safe_text(task)}')
+                    continue
+                task_id = safe_text(task.get('id', '')).strip()
+                desc = safe_text(task.get('description', '')).strip()
+                heading = f'{task_id}: {desc}' if task_id and desc else (desc or task_id or 'Task')
+                lines.append(f'• {heading}')
+                scopes = [safe_text(scope).strip() for scope in (task.get('write_scopes') or ()) if str(scope).strip()]
+                lines.append('  Allowed write scopes: ' + (', '.join(scopes) if scopes else 'none'))
+        else:
+            lines.append('• None listed.')
+
+        lines.extend(('', 'Checks'))
+        checks = self.plan.get('checks') or []
+        if checks:
+            for check in checks:
+                if not isinstance(check, dict):
+                    lines.append(f'• {safe_text(check)}')
+                    continue
+                check_id = safe_text(check.get('id', '')).strip()
+                argv = ' '.join(safe_text(part) for part in (check.get('argv') or ())).strip()
+                entry = f'{check_id}: {argv}' if check_id and argv else (check_id or argv or 'Check')
+                lines.append(f'• {entry}')
+        else:
+            lines.append('• None listed.')
+
+        return safe_text('\n'.join(lines))
 
     def plan_text(self):
         return safe_text(json.dumps(self.plan, indent=2, ensure_ascii=False)) if self.plan else 'No plan yet.'

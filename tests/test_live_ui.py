@@ -69,12 +69,16 @@ class StubBackend:
 
 class UITest(unittest.IsolatedAsyncioTestCase):
     async def test_model_settings_open_and_submit_from_the_terminal(self):
-        from textual.widgets import Input, Select
+        from textual.widgets import Input, OptionList, Select
         from codex_flow.backend import FlowBackend
         from codex_flow.tui import FlowApp
         from codex_flow.ui_dialogs import ModelDialog
 
         backend = FlowBackend(Path.cwd())
+        backend.model_catalog = lambda _repo: ((('chat-example', 'medium'), ('chat-example', 'high')), None)
+        async def close_backend():
+            await asyncio.wrap_future(backend.close())
+        self.addAsyncCleanup(close_backend)
         app = FlowApp(backend)
         async with app.run_test(size=(60, 24)) as pilot:
             app._ui(Input).value = '/model'
@@ -82,17 +86,39 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await app.workers.wait_for_complete()
             await pilot.pause()
             self.assertIsInstance(app.screen, ModelDialog)
-            app.screen.query_one('#model-id', Input).value = 'chat-example'
-            app.screen.query_one('#model-effort', Select).value = 'medium'
+            stages = app.screen.query_one('#model-role', OptionList)
+            editor = app.screen.query_one('#model-editor')
+            self.assertEqual(stages.option_count, 6)
+            self.assertLessEqual(stages.region.right, editor.region.x)
+            self.assertFalse(app.screen.query_one('#model-tier').display)
+            await app.workers.wait_for_complete()
+            app.screen.query_one('#model-picker', Select).value = 'chat-example'
             await pilot.pause()
+            self.assertFalse(app.screen.query_one('#model-id', Input).display)
+            effort = app.screen.query_one('#model-effort', Select)
+            self.assertEqual([option[1] for option in effort._options if isinstance(option[1], str)],
+                             ['medium', 'high'])
+            effort.value = 'medium'
             self.assertTrue(await pilot.click('#apply-model'))
             await pilot.pause()
             self.assertEqual(backend.model_settings()[2], ('chat-example', 'medium'))
 
-            self.assertTrue(await pilot.click('#ui-models'))
+            self.assertTrue(await pilot.click('#ui-more'))
+            await pilot.pause()
+            self.assertTrue(await pilot.click('#menu-models'))
             await app.workers.wait_for_complete()
             await pilot.pause()
-            app.screen.query_one('#model-role', Select).value = 'implementation'
+            await pilot.press('down', 'down', 'down')
+            self.assertEqual(app.screen.role, 'implementation')
+            self.assertTrue(app.screen.query_one('#model-tier').display)
+            await pilot.resize_terminal(120, 40)
+            await pilot.pause()
+            stages = app.screen.query_one('#model-role', OptionList)
+            first_row = stages.content_region.y - stages.region.y
+            self.assertTrue(await pilot.click('#model-role', offset=(2, first_row + 5)))
+            self.assertEqual(app.screen.role, 'review')
+            self.assertTrue(await pilot.click('#model-role', offset=(2, first_row + 3)))
+            self.assertEqual(app.screen.role, 'implementation')
             app.screen.query_one('#model-tier', Select).value = 'strong'
             await pilot.pause()
             app.screen.query_one('#model-id', Input).value = 'worker-example'
@@ -101,8 +127,6 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(backend.model_settings()[1]['implementation'].strong[0].model,
                              'worker-example')
-        await asyncio.wrap_future(backend.close())
-
     async def test_permissions_slash_command_submits_selected_mode(self):
         from textual.widgets import Input
         from codex_flow.tui import FlowApp
@@ -165,7 +189,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import RichLog
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(120,40)) as pilot:
-            await pilot.click('#ui-activity')
+            app._open_activity()
             app._ui(HistoryInput).value = 'keep this draft'
             for stage in ('planning','implementation','checks','repair','review','integration','deployment'):
                 tags = dict(stage=stage, task_id='work', provider='codex', agent_id=stage+'-parent',
@@ -178,6 +202,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
                     dict(tags, type='output', text=stage+' parent output\n')])
             backend.events.append({'type':'answer','message':'Controller answer'})
             await pilot.pause(.3)
+            await pilot.click('#view-stages')
             order = [card.key for card in app.live.ordered_cards()]
             for stage in ('planning','implementation','checks','repair','review','integration','deployment'):
                 parent = stage+':work'; child = parent+':'+stage+'-child'
@@ -202,24 +227,41 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         from codex_flow.tui import FlowApp, HistoryInput
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(150,50)) as pilot:
-            self.assertFalse(app._ui('#workbench').display)
-            await pilot.click('#ui-activity')
+            self.assertTrue(app._ui('#workbench').display)
+            await pilot.click('#view-stages')
+            backend.events.append({'type':'stage','stage':'planning','task_id':'layout',
+                                   'state':'running','message':'Checking the layout'})
+            await pilot.pause(.2)
             app._ui(HistoryInput).value = 'draft after resize'
             for width,height in ((120,40),(80,24),(60,24),(150,50)):
                 await pilot.resize_terminal(width,height)
                 await pilot.pause(.2)
-                for identity in ('#composer','#feed','#inspector','#overview','#ui-project','#ui-send','#ui-more'):
+                if width < 100:
+                    await pilot.click('#ui-conversation')
+                    await pilot.pause(.1)
+                for identity in ('#composer','#feed','#ui-project','#ui-send','#ui-more'):
                     region = app._ui(identity).region
                     self.assertGreater(region.height,0,identity)
                     self.assertGreaterEqual(region.y,0,identity)
                     self.assertLessEqual(region.bottom,height,identity)
                     self.assertLessEqual(region.right,width,identity)
                 self.assertGreaterEqual(app._ui('#feed').region.height,3)
+                if width < 100:
+                    await pilot.click('#ui-activity')
+                    await pilot.pause(.1)
+                    self.assertFalse(app._ui('#chat').display)
+                for identity in ('#inspector', '#overview'):
+                    region = app._ui(identity).region
+                    self.assertGreater(region.height, 0, identity)
+                    self.assertLessEqual(region.bottom, height, identity)
+                    self.assertLessEqual(region.right, width, identity)
                 self.assertGreaterEqual(app._ui('#inspector').region.height,3)
             await pilot.click('#view-zoom')
+            await pilot.pause()
             self.assertFalse(app._ui('#overview').display)
             self.assertTrue(app._ui('#feed').display)
             await pilot.click('#view-zoom')
+            await pilot.pause()
             self.assertTrue(app._ui('#overview').display)
             self.assertEqual(app._ui(HistoryInput).value,'draft after resize')
             await pilot.click('#ui-activity')
@@ -234,7 +276,6 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import RichLog
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(150,45)) as pilot:
-            await pilot.press('f9')
             text = 'Long output should remain readable as the terminal becomes narrower. ' * 4
             backend.events.extend([
                 {'type':'stage','stage':'review','task_id':'code','state':'running'},
@@ -246,6 +287,11 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.resize_terminal(80,30)
             await pilot.pause(.3)
             for identity in ('#inspector','#feed'):
+                if identity == '#feed':
+                    await pilot.click('#ui-conversation')
+                else:
+                    app._open_activity()
+                await pilot.pause(.3)
                 log = app._ui(identity,RichLog)
                 self.assertLessEqual(log.virtual_size.width,log.scrollable_content_region.width)
                 self.assertIn('narrower.',' '.join(line.text.strip() for line in log.lines))
@@ -290,7 +336,6 @@ class UITest(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import RichLog
         backend = StubBackend(); app = FlowApp(backend)
         async with app.run_test(size=(100,36)) as pilot:
-            await pilot.click('#ui-activity')
             tags = dict(stage='implementation',task_id='stream')
             backend.events.extend([dict(tags,type='stage',state='running'),
                                    dict(tags,type='output',text='\n'.join(f'line {n}' for n in range(100))+'\n')])
@@ -329,7 +374,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(.2)
             self.assertIsNone(app.document)
             self.assertFalse(app.zoomed)
-            self.assertTrue(app._ui('#overview').display)
+            self.assertFalse(app._ui('#overview').display)
             self.assertNotIn('old candidate','\n'.join(line.text for line in app._ui('#inspector',RichLog).lines))
             self.assertNotIn('planning:old',app.live.cards)
             self.assertEqual(app._ui(HistoryInput).value,'draft')
@@ -350,7 +395,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.screen.plan_hash,'old-hash')
             self.assertIsNone(app.document)
             self.assertEqual(app.live.run_id,'new')
-            self.assertFalse(app._ui('#workbench').display)
+            self.assertTrue(app._ui('#workbench').display)
             self.assertEqual(backend.inputs,[])
 
     async def test_default_stages_and_click_approval_preserve_draft(self):
@@ -491,7 +536,7 @@ class UITest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one(Input).value,'draft')
             self.assertEqual(backend.inputs,[])
             await pilot.press('escape','ctrl+c')
-            self.assertEqual(app.query_one(Input).value,'')
+            self.assertEqual(app.query_one(Input).value,'draft')
             self.assertEqual(backend.inputs,[])
 
 
