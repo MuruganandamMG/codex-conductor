@@ -92,7 +92,7 @@ class Runtime:
                            min(config.budget.model_timeout_seconds,120) if probe else config.budget.model_timeout_seconds,
                            required_tools=tuple(tools),compatibility_probe=probe)
 
-    async def _invoke(self,run_id,task_id,spec,context,*,repair=False,defer_invalid_plan=False,runner=None):
+    async def _invoke(self,run_id,task_id,spec,context,*,repair=False,defer_invalid_plan=False,runner=None,parallel_verified=None):
         from .telemetry import scope, emit
         stage=spec.selection.role
         with scope(run_id=run_id,task_id=task_id,attempt_id=spec.attempt_id,stage=stage,
@@ -101,19 +101,20 @@ class Runtime:
                   'message':'Compatibility probe' if spec.compatibility_probe else
                   ('Gemini '+stage+' advice' if spec.selection.provider=='antigravity' else stage.capitalize())})
             try:
-                result=await self._invoke_scoped(run_id,task_id,spec,context,repair=repair,defer_invalid_plan=defer_invalid_plan,runner=runner)
+                result=await self._invoke_scoped(run_id,task_id,spec,context,repair=repair,defer_invalid_plan=defer_invalid_plan,runner=runner,parallel_verified=parallel_verified)
             except BaseException:
                 emit({'type':'stage','state':'failed','message':'Attempt interrupted; inspect run state'})
                 raise
             emit({'type':'stage','state':result.outcome,'message':result.error or 'Validated result received'})
             return result
 
-    async def _invoke_scoped(self,run_id,task_id,spec,context,*,repair=False,defer_invalid_plan=False,runner=None):
+    async def _invoke_scoped(self,run_id,task_id,spec,context,*,repair=False,defer_invalid_plan=False,runner=None,parallel_verified=None):
         from .controller import execute_attempt, execute_planning_attempt, apply_control_requests
         cancellation=asyncio.Event()
         context=replace(context,cancel_event=cancellation)
         helper=execute_attempt if run_state(self.store.read_run(run_id))=='running' else execute_planning_attempt
-        options={'parallel_verified':run_id in self._parallel_runs} if helper is execute_attempt else {}
+        verified=(run_id in self._parallel_runs) if parallel_verified is None else bool(parallel_verified)
+        options={'parallel_verified':verified} if helper is execute_attempt else {}
         if helper is execute_planning_attempt: options['defer_invalid_plan']=defer_invalid_plan
         result=await helper(run_id,task_id,spec,context,store=self.store,runtime_root=self.root,
                             runner=runner or self.runner,repair=repair,**options)
@@ -148,7 +149,7 @@ class Runtime:
     async def _execution_advice(self,run_id,task,workspace,plan,role,context):
         """Hydrogen proposes an approach; the GPT worker owns scoped implementation."""
         if not context.config.policy.gemini_assistance: return context
-        before=self.workspace_manager.fingerprint(workspace)
+        before=await asyncio.to_thread(self.workspace_manager.fingerprint,workspace)
         criteria=[canonical_data(item) for item in plan.criteria if item.id in task.criterion_ids]
         prompt=('Advise the GPT '+role+' worker on this approved task. Return a concise approach, '
                 'likely failure modes, and verification suggestions. Do not use tools or claim work was executed. '
@@ -159,7 +160,7 @@ class Runtime:
                 'Worker context excerpt (may be incomplete):\n'+context.prompt.encode('utf-8')[:4500].decode('utf-8','ignore')+
                 '\nLatest worker instructions / failure feedback:\n'+context.prompt.encode('utf-8')[-2500:].decode('utf-8','ignore'))
         advice=await self._gemini_advice(run_id,task.id,role,workspace,prompt)
-        if self.workspace_manager.fingerprint(workspace)!=before:
+        if await asyncio.to_thread(self.workspace_manager.fingerprint,workspace)!=before:
             raise RuntimeUnavailable('Gemini advice changed the worker candidate')
         if run_state(self.store.read_run(run_id))!='running':
             raise RuntimeUnavailable('Worker handoff interrupted by user control')
@@ -201,9 +202,9 @@ class Runtime:
                     ('plan with one manual criterion and one task, matching the supplied JSON schema.' if role=='planning' else
                      'review with candidate_fingerprint "compatibility", outcome "accepted", findings [].' if role=='review' else
                      'worker result with status "reported", summary "compatibility confirmed", referenced_files [].'))
-            before=self.workspace_manager.fingerprint(disposable)
+            before=await asyncio.to_thread(self.workspace_manager.fingerprint,disposable)
             result=await self._invoke(run_id,'compatibility',probe,ContextBundle(prompt,config,self.env))
-            if self.workspace_manager.fingerprint(disposable)!=before:
+            if await asyncio.to_thread(self.workspace_manager.fingerprint,disposable)!=before:
                 self._append(run_id,{'type':'needs_attention','reason':'compatibility-probe-mutated-workspace'})
                 raise RuntimeUnavailable('Compatibility probe changed its disposable workspace')
             available=result.outcome=='completed' and result.output is not None
@@ -326,7 +327,7 @@ class Runtime:
         finally:
             watcher.cancel()
             await asyncio.gather(watcher,return_exceptions=True)
-        fingerprint=self.workspace_manager.fingerprint(workspace)
+        fingerprint=await asyncio.to_thread(self.workspace_manager.fingerprint,workspace)
         manual={event['criterion_id']:event['candidate_fingerprint'] for event in self.store.read_run(run_id).events
                 if event.get('type')=='manual_acceptance' and event.get('actor')=='human' and event.get('evidence_ref')}
         status=criteria_status(plan,evidence,manual,fingerprint)
@@ -342,7 +343,7 @@ class Runtime:
 
     async def _review(self,run_id,task,workspace,plan,*,final=False):
         config=self.store.read_run(run_id).config
-        before=self.workspace_manager.fingerprint(workspace)
+        before=await asyncio.to_thread(self.workspace_manager.fingerprint,workspace)
         evidence=await asyncio.to_thread(self._review_check_evidence,run_id,task,workspace,plan,before)
         selection,report=await self._selection(run_id,task,'review',workspace)
         spec=self._spec(selection,report,workspace,config,tools=('shell',) if 'shell' in config.policy.allowed_tools else ())
@@ -358,11 +359,11 @@ class Runtime:
             'Suggest review concerns for this task and native check evidence. Do not claim code inspection or acceptance.\n'+
             task.description+'\n'+json.dumps(evidence,ensure_ascii=False))
         context=replace(context,prompt=context.prompt+advice)
-        if self.workspace_manager.fingerprint(workspace)!=before:
+        if await asyncio.to_thread(self.workspace_manager.fingerprint,workspace)!=before:
             raise RuntimeUnavailable('Candidate changed during review evidence handoff')
         result=await self._invoke(run_id,task.id,spec,context)
         if run_state(self.store.read_run(run_id))!='running': raise RuntimeUnavailable('Review interrupted by user control')
-        if result.outcome!='completed' or self.workspace_manager.fingerprint(workspace)!=before:
+        if result.outcome!='completed' or await asyncio.to_thread(self.workspace_manager.fingerprint,workspace)!=before:
             raise RuntimeUnavailable(result.error or 'Review mutated candidate')
         review=parse_review(result.output,before,task.criterion_ids)
         self._append(run_id,{'type':'review_recorded','phase':'final' if final else 'task','task_id':task.id,
@@ -512,6 +513,92 @@ class Runtime:
                and type(event.get('creation_filetime')) is int and event['creation_filetime']>0}
         return set(identities)<=finished&owned
 
+    async def _ensure_parallel_compatibility(self,run_id,plan)->bool:
+        """Probe two disposable worker slots concurrently before enabling parallel dispatch."""
+        if await self._parallel_proven(run_id): return True
+        run=self.store.read_run(run_id)
+        config=run.config
+        if config.budget.max_model_processes<2: return False
+        report=await self._report(config)
+        if any(event.get('type')=='parallel_compatibility'
+               and event.get('config_revision_hash')==config.revision_hash
+               and event.get('launcher_hash')==report.launcher.sha256
+               and event.get('verified') is False for event in run.events):
+            return False
+        if len(dispatchable(run,config,plan=plan,root=self.root,parallel_verified=True))<2: return False
+        if run.model_calls+2>=config.budget.max_model_calls: return False
+        selection,report=await self._selection(run_id,TaskSpec('parallel-probe','Verify two-worker parallel compatibility'),
+                                               'implementation',self._integration(run_id))
+        run=self.store.read_run(run_id)
+        if run.model_calls+2>=config.budget.max_model_calls: return False
+        head=_text(self._integration(run_id).root,'rev-parse','HEAD')
+        worktrees=[self.workspace_manager.create_worker(
+            run_id,TaskSpec(f'probe-parallel-{label}-{uuid4().hex}','Parallel compatibility probe'),head)
+            for label in ('a','b')]
+        befores=[await asyncio.to_thread(self.workspace_manager.fingerprint,worktree) for worktree in worktrees]
+        specs=[self._spec(selection,report,worktree,config,probe=True) for worktree in worktrees]
+        probe_prompt=('Compatibility probe. Do not change files, run commands, or use tools. '
+                      'Return a minimal valid worker result with status "reported", '
+                      'summary "compatibility confirmed", referenced_files [].')
+        loop=asyncio.get_running_loop()
+        started={}
+        finished={}
+        results=[None,None]
+        contexts=[]
+        for index in range(2):
+            def make_on_spawn(slot_index):
+                def on_spawn(identity):
+                    started[slot_index]=loop.time()
+                return on_spawn
+            contexts.append(ContextBundle(probe_prompt,config,self.env,on_spawn=make_on_spawn(index)))
+        from .locks import LockBusy
+        slot_busy=False
+        async def run_probe(index):
+            nonlocal slot_busy
+            try:
+                results[index]=await self._invoke(run_id,'parallel-compatibility',specs[index],contexts[index],parallel_verified=True)
+                finished[index]=loop.time()
+            except LockBusy:
+                slot_busy=True
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(run_probe(0))
+                group.create_task(run_probe(1))
+        except ExceptionGroup as error:
+            _,rest=error.split(LockBusy)
+            if rest is not None: raise
+            slot_busy=True
+        for worktree,before in zip(worktrees,befores):
+            if await asyncio.to_thread(self.workspace_manager.fingerprint,worktree)!=before:
+                self._append(run_id,{'type':'needs_attention','reason':'compatibility-probe-mutated-workspace'})
+                raise RuntimeUnavailable('Compatibility probe changed its disposable workspace')
+        run=self.store.read_run(run_id)
+        if run_state(run)!='running': raise RuntimeUnavailable('Parallel probe interrupted by user control')
+        attempt_ids=[specs[0].attempt_id,specs[1].attempt_id]
+        if slot_busy:
+            self._append(run_id,{'type':'parallel_compatibility','verified':False,'overlap_proven':False,'capacity':2,
+                                 'config_revision_hash':config.revision_hash,'launcher_hash':report.launcher.sha256,
+                                 'attempt_ids':attempt_ids,'reason':'slot-busy'})
+            return False
+        spawned_by_id={event.get('attempt_id'):event for event in run.events
+                       if event.get('type')=='worker_spawned' and event.get('attempt_id') in attempt_ids}
+        valid_spawns=[spawned_by_id[aid] for aid in attempt_ids
+                      if aid in spawned_by_id
+                      and type(spawned_by_id[aid].get('pid')) is int and spawned_by_id[aid]['pid']>0
+                      and type(spawned_by_id[aid].get('creation_filetime')) is int and spawned_by_id[aid]['creation_filetime']>0]
+        both_spawned=len(valid_spawns)==2 and {event.get('slot') for event in valid_spawns}=={0,1}
+        finished_ok={event.get('attempt_id') for event in run.events
+                     if event.get('type')=='attempt_finished' and event.get('outcome')=='completed'}
+        both_finished=set(attempt_ids)<=finished_ok
+        both_results_ok=all(res is not None and res.outcome=='completed' and res.output is not None for res in results)
+        overlapped=(0 in started and 1 in started and 0 in finished and 1 in finished
+                    and max(started[0],started[1])<min(finished[0],finished[1]))
+        overlap_proven=bool(both_spawned and both_finished and both_results_ok and overlapped)
+        self._append(run_id,{'type':'parallel_compatibility','verified':overlap_proven,'overlap_proven':overlap_proven,
+                             'capacity':2,'config_revision_hash':config.revision_hash,
+                             'launcher_hash':report.launcher.sha256,'attempt_ids':attempt_ids})
+        return await self._parallel_proven(run_id)
+
     async def dispatch(self,run_id,task_id):
         return await self.advance(run_id,initial_task=task_id)
 
@@ -542,7 +629,7 @@ class Runtime:
                         continue
                     if state.exists() and attempts and attempts[-1].get('type')=='attempt_finished' and attempts[-1].get('outcome')=='completed':
                         worker=self.workspace_manager._load(state)
-                        fingerprint=self.workspace_manager.fingerprint(worker)
+                        fingerprint=await asyncio.to_thread(self.workspace_manager.fingerprint,worker)
                         checkpoints=[]
                         for path in (self.workspace_manager._run(run_id)/'checkpoints').glob('*.json'):
                             record=json.loads(path.read_text(encoding='utf-8'))
@@ -561,6 +648,9 @@ class Runtime:
                     if not state.exists():
                         self._append(run_id,{'type':'dependent_rebased','task_id':identity,
                                              'integration_commit':_text(self._integration(run_id).root,'rev-parse','HEAD')})
+                parallel=await self._ensure_parallel_compatibility(run_id,plan)
+                if parallel: self._parallel_runs.add(run_id)
+                else: self._parallel_runs.discard(run_id)
                 run=self.store.read_run(run_id)
                 ready=dispatchable(run,run.config,plan=plan,root=self.root,parallel_verified=parallel)
                 ready=[*prelaunch,*ready][:2 if parallel else 1]
@@ -665,7 +755,8 @@ class Runtime:
             if passed:
                 review=await self._review(run_id,task,integration,review_plan,final=True)
                 if review.accepted:
-                    self._append(run_id,{'type':'completed','candidate_fingerprint':self.workspace_manager.fingerprint(integration),
+                    final_fingerprint=await asyncio.to_thread(self.workspace_manager.fingerprint,integration)
+                    self._append(run_id,{'type':'completed','candidate_fingerprint':final_fingerprint,
                                          'integration_commit':_text(integration.root,'rev-parse','HEAD')})
                     from .report import report_data
                     report=report_data(run_id,store=self.store,workspace_manager=self.workspace_manager)
@@ -673,7 +764,7 @@ class Runtime:
                                              json.dumps(report,sort_keys=True,ensure_ascii=False).encode('utf-8'))
                     self.store.record_artifact(run_id,reference)
                     self._append(run_id,{'type':'report_recorded','artifact_ref':reference,
-                                         'candidate_fingerprint':self.workspace_manager.fingerprint(integration)})
+                                         'candidate_fingerprint':final_fingerprint})
                     return
                 feedback='Repair final independent findings within the union of original approved write scopes:\n'+json.dumps(canonical_data(review.findings),sort_keys=True)
             repairs=sum(event.get('type')=='final_repair_reserved' for event in self.store.read_run(run_id).events)

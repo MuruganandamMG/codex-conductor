@@ -187,6 +187,106 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.model_calls,len(self.calls))
         self.store.check_integrity()
 
+    def _setup_two_disjoint_tasks(self):
+        self.config=replace(self.config,budget=Budget(max_model_calls=20,max_model_processes=2))
+        second=TaskSpec('edit2','Update remove.txt',write_scopes=(Path('remove.txt'),),criterion_ids=('c2',),check_ids=('verify2',))
+        check=replace(self.plan.checks[0],id='verify2',argv=(sys.executable,'-c',"from pathlib import Path; assert Path('remove.txt').read_text() == 'updated\\n'"),criterion_ids=('c2',))
+        self.plan=replace(self.plan,tasks=(*self.plan.tasks,second),criteria=(*self.plan.criteria,Criterion('c2','r','Second text updated.')),checks=(*self.plan.checks,check))
+
+    async def test_parallel_compatibility_probed_and_enables_concurrent_disjoint_workers(self):
+        import asyncio
+        self._setup_two_disjoint_tasks()
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        probe_arrived=set()
+        probe_both=asyncio.Event()
+        impl_arrived=set()
+        impl_both=asyncio.Event()
+        original=runtime.runner
+        async def barrier_runner(spec,context):
+            if spec.compatibility_probe:
+                probe_arrived.add(spec.attempt_id)
+                if len(probe_arrived)==2: probe_both.set()
+                await asyncio.wait_for(probe_both.wait(),timeout=5)
+            elif spec.selection.role=='implementation':
+                impl_arrived.add(spec.cwd)
+                if len(impl_arrived)==2: impl_both.set()
+                await asyncio.wait_for(impl_both.wait(),timeout=5)
+            return await original(spec,context)
+        runtime.runner=barrier_runner
+        result=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(result),'completed')
+        gates=[event for event in result.events if event.get('type')=='parallel_compatibility']
+        self.assertEqual(len(gates),1)
+        self.assertTrue(gates[0]['verified'])
+        self.assertTrue(gates[0]['overlap_proven'])
+        self.assertEqual(gates[0]['capacity'],2)
+        self.assertEqual(len(probe_arrived),2)
+        self.assertEqual(len(impl_arrived),2)
+        self.assertEqual(sum(event.get('type')=='task_integrated' for event in result.events),2)
+        self.assertEqual(result.model_calls,len(self.calls))
+        self.store.check_integrity()
+
+    async def test_single_task_plan_skips_parallel_probe(self):
+        self.config=replace(self.config,budget=Budget(max_model_calls=20,max_model_processes=2))
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        result=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(result),'completed')
+        self.assertFalse(any(event.get('type')=='parallel_compatibility' for event in result.events))
+        self.assertEqual(sum(spec.compatibility_probe for spec in self.calls),1)
+        self.store.check_integrity()
+
+    async def test_non_overlapping_probe_falls_back_to_serial_without_failing_run(self):
+        import asyncio
+        self._setup_two_disjoint_tasks()
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        probe_count=0
+        first_probe_done=asyncio.Event()
+        original=runtime.runner
+        async def serial_probe_runner(spec,context):
+            nonlocal probe_count
+            if spec.compatibility_probe:
+                probe_count+=1
+                if probe_count==2:
+                    await asyncio.wait_for(first_probe_done.wait(),timeout=5)
+                    while not any(e.get('type')=='attempt_finished' and e.get('task_id')=='parallel-compatibility'
+                                  for e in self.store.read_run(run.run_id).events):
+                        await asyncio.sleep(0.01)
+                    await asyncio.sleep(0.02)
+                result=await original(spec,context)
+                if probe_count==1:
+                    first_probe_done.set()
+                return result
+            return await original(spec,context)
+        runtime.runner=serial_probe_runner
+        result=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(result),'completed')
+        gates=[event for event in result.events if event.get('type')=='parallel_compatibility']
+        self.assertEqual(len(gates),1)
+        self.assertFalse(gates[0]['verified'])
+        self.assertFalse(gates[0]['overlap_proven'])
+        self.assertEqual(sum(event.get('type')=='task_integrated' for event in result.events),2)
+        self.assertEqual(result.model_calls,len(self.calls))
+        self.store.check_integrity()
+
+    async def test_slot_busy_probe_falls_back_to_serial_without_failing_run(self):
+        from codex_flow.resources import acquire_resources
+        self._setup_two_disjoint_tasks()
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        async with acquire_resources(('model-slot-1',),'external-test',root=self.root):
+            result=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(result),'completed')
+        gates=[event for event in result.events if event.get('type')=='parallel_compatibility']
+        self.assertEqual(len(gates),1)
+        self.assertFalse(gates[0]['verified'])
+        self.assertFalse(gates[0]['overlap_proven'])
+        self.assertEqual(gates[0]['reason'],'slot-busy')
+        self.assertEqual(sum(event.get('type')=='task_integrated' for event in result.events),2)
+        self.store.check_integrity()
+
     async def test_manual_resume_uses_exact_existing_candidate_without_reimplementation(self):
         self.plan=replace(self.plan,tasks=(replace(self.plan.tasks[0],check_ids=()),),criteria=(replace(self.plan.criteria[0],manual=True),),checks=())
         runtime,run=await self.start()
