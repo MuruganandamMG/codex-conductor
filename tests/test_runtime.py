@@ -355,6 +355,42 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(event.get('type')=='parallel_compatibility' for event in final_run.events))
         self.store.check_integrity()
 
+    async def test_review_retries_once_on_invalid_finding_and_fails_closed_when_repeated(self):
+        from codex_flow.runtime import RuntimeUnavailable
+        runtime,run=await self.start()
+        approve_run(run.run_id,run.events[-1]['approval_hash'],store=self.store)
+        invalid_reviews=1
+        review_prompts=[]
+        original=runtime.runner
+        async def bad_once_runner(spec,context):
+            nonlocal invalid_reviews
+            if spec.selection.role=='review' and not spec.compatibility_probe:
+                review_prompts.append(context.prompt)
+                if invalid_reviews:
+                    invalid_reviews-=1
+                    return AttemptResult(spec.attempt_id,0,'completed',output={
+                        'version':1,'candidate_fingerprint':'wrong','outcome':'changes-required',
+                        'findings':[{'severity':'low','location':'file.txt','reason':'note','criterion':'unknown','disposition':'fix'}]})
+            return await original(spec,context)
+        runtime.runner=bad_once_runner
+        result=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(result),'completed')
+        self.assertEqual(len(review_prompts),2)
+        self.assertIn('Allowed criterion IDs: ["c"]',review_prompts[0])
+        self.assertIn('Your prior review response was rejected',review_prompts[1])
+
+        runtime2,run2=await self.start()
+        approve_run(run2.run_id,run2.events[-1]['approval_hash'],store=self.store)
+        async def always_bad_review(spec,context):
+            if spec.selection.role=='review' and not spec.compatibility_probe:
+                return AttemptResult(spec.attempt_id,0,'completed',output={
+                    'version':1,'candidate_fingerprint':'wrong','outcome':'accepted','findings':[]})
+            return await original(spec,context)
+        runtime2.runner=always_bad_review
+        with self.assertRaises(RuntimeUnavailable):
+            await advance_run(run2.run_id,store=self.store,runtime_root=self.root,runtime=runtime2)
+        self.assertEqual(run_state(self.store.read_run(run2.run_id)),'needs_attention')
+
     async def test_manual_resume_uses_exact_existing_candidate_without_reimplementation(self):
         self.plan=replace(self.plan,tasks=(replace(self.plan.tasks[0],check_ids=()),),criteria=(replace(self.plan.criteria[0],manual=True),),checks=())
         runtime,run=await self.start()
