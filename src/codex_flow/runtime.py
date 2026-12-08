@@ -258,7 +258,8 @@ class Runtime:
                 '\nEvery tasks[].tools entry must be one of these exact names; use [] when none are required. '+
                 'These are logical capabilities, not model tool API names. Never substitute functions.exec, '+
                 'exec_command, apply_patch or another API name unless explicitly listed above. '+
-                'The shell capability covers command execution and file edits within approved task scopes.\n'+
+                'The shell capability covers command execution and file edits within approved task scopes. '+
+                'When "shell" is allowed, include "shell" in tasks[].tools for any task that creates or edits files or runs commands.\n'+
                 'The current planning role is read-only and must inspect without editing. After plan approval, the '+
                 'controller provisions isolated owned worker workspaces; implementation and repair run with '+
                 'workspace-write access within declared write_scopes. Review is read-only; the controller runs approved checks. '+
