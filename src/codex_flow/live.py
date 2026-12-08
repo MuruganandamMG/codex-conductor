@@ -241,12 +241,12 @@ class LiveState:
                 if risk in ('medium', 'high'):
                     heading = f'{heading} [{risk} risk]'
                 lines.append(f'• {heading}')
-                scopes = [safe_text(scope).strip() for scope in (task.get('write_scopes') or ()) if str(scope).strip()]
+                scopes = [item for item in (safe_text(scope).strip() for scope in (task.get('write_scopes') or ())) if item]
                 lines.append('  Allowed write scopes: ' + (', '.join(scopes) if scopes else 'none'))
-                deps = [safe_text(dep).strip() for dep in (task.get('dependencies') or ()) if str(dep).strip()]
+                deps = [item for item in (safe_text(dep).strip() for dep in (task.get('dependencies') or ())) if item]
                 if deps:
                     lines.append('  Depends on: ' + ', '.join(deps))
-                check_ids = [safe_text(cid).strip() for cid in (task.get('check_ids') or ()) if str(cid).strip()]
+                check_ids = [item for item in (safe_text(cid).strip() for cid in (task.get('check_ids') or ())) if item]
                 if check_ids:
                     lines.append('  Checks: ' + ', '.join(check_ids))
         else:

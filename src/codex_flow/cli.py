@@ -86,6 +86,8 @@ def _print(value): print(json.dumps(redact(canonical_data(value)), indent=2, sor
 def _format_status_text(summary):
     """Format a run status summary as readable human text."""
     data = redact(canonical_data(summary))
+    if not isinstance(data, dict):
+        data = {}
     lines = [f"Run {safe_text(data.get('run_id', ''))} (v{data.get('version', 0)})",
              f"State: {safe_text(data.get('state', ''))}"]
     if data.get("approval_hash"):
@@ -124,9 +126,9 @@ def _format_doctor_text(report):
         for item in candidates:
             if isinstance(item, dict):
                 lines.append(f"  - {safe_text(item.get('model', ''))} ({safe_text(item.get('effort', ''))}): {safe_text(item.get('status', ''))}")
-    disabled_features = [safe_text(item) for item in (data.get("disabled_features") or ()) if str(item).strip()]
+    disabled_features = [item for item in (safe_text(entry).strip() for entry in (data.get("disabled_features") or ())) if item]
     lines.append("Disabled features: " + (", ".join(disabled_features) if disabled_features else "none"))
-    disabled_mcp = [safe_text(item) for item in (data.get("disabled_mcp_servers") or ()) if str(item).strip()]
+    disabled_mcp = [item for item in (safe_text(entry).strip() for entry in (data.get("disabled_mcp_servers") or ())) if item]
     lines.append("Disabled MCP: " + (", ".join(disabled_mcp) if disabled_mcp else "none"))
     return safe_text("\n".join(lines))
 
@@ -138,7 +140,7 @@ def _format_report_text(report_payload, destination):
         data = {}
     lines = [f"Run {safe_text(data.get('run_id', ''))}",
              f"State: {safe_text(data.get('state', ''))}",
-             f"Report: {safe_text(str(destination))}"]
+             f"Report: {safe_text(redact(str(destination)))}"]
     candidate = data.get("candidate_fingerprint")
     if candidate:
         lines.append(f"Candidate: {safe_text(str(candidate)[:12])}")
@@ -165,7 +167,9 @@ def _format_report_text(report_payload, destination):
                 req_lines.append(f"      * {safe_text(criterion.get('id', ''))}: {safe_text(criterion.get('status', 'unverified'))}")
     lines.append(f"Requirements: {verified_reqs} verified, {unverified_reqs} unverified")
     lines.extend(req_lines)
-    usage = data.get("usage") or {}
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
     lines.append(f"Usage: {usage.get('model_calls', 0)} model calls, {usage.get('repair_calls', 0)} repair calls")
     issues = data.get("issues") or ()
     if issues:
@@ -389,11 +393,12 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
             _print({"run_id": args.run_id, "patch": str(destination), "candidate_fingerprint": manager.fingerprint(workspace)})
             return 0
         elif args.command == "report":
-            from .report import render_report, report_data
+            from .report import render_report
             destination = args.destination or manager._run(args.run_id) / ("report-" + uuid4().hex + ".json")
             render_report(args.run_id, destination, store=storage, workspace_manager=manager)
             if args.text:
-                print(_format_report_text(report_data(args.run_id, store=storage, workspace_manager=manager), destination))
+                payload = json.loads(destination.read_text(encoding="utf-8"))
+                print(_format_report_text(payload, destination))
             else:
                 _print({"run_id": args.run_id, "report": str(destination)})
             return 0

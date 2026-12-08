@@ -66,16 +66,16 @@ Run `codex-flow COMMAND --help` for all standalone flags. In the live terminal, 
 | `shell [--repo REPO]` | Open the interactive prompt |
 | `chat [--repo REPO]` | Open the same unified live terminal |
 | `run "REQUEST" [--repo REPO] [--project-config FILE]` | Plan, request approval, execute, and export |
-| `doctor [--repo REPO] [--live]` | Discover capabilities. `--live` runs bounded probes that can use account capacity |
+| `doctor [--repo REPO] [--live] [--text]` | Discover capabilities and isolated controls. `--live` runs bounded probes that can use account capacity; `--text` prints a readable summary |
 | `config [--repo REPO] [--project-config FILE]` | Show effective settings and their origins |
 | `start --request-file FILE [--repo REPO] [--project-config FILE] [--plan-file FILE]` | Create a run and prepare its plan |
-| `status RUN_UUID --json` | Read a run's state, plan, and approval details |
+| `status RUN_UUID [--json]` | Read a run's state, plan, and approval details (`--json` for machine-readable output) |
 | `approve RUN_UUID --plan-hash HASH` | Approve the current plan by its exact hash |
 | `resume RUN_UUID` | Continue the specified run |
 | `pause RUN_UUID` / `cancel RUN_UUID` | Submit a durable control request |
 | `revise RUN_UUID --config FILE` | Create a new configuration revision |
 | `diff RUN_UUID [--destination FILE]` | Export the candidate patch |
-| `report RUN_UUID [--destination FILE]` | Write the JSON evidence report |
+| `report RUN_UUID [--destination FILE] [--text]` | Write the JSON evidence report (`--text` also prints a readable summary) |
 | `accept RUN_UUID --criterion ID --evidence-file FILE [--candidate ID]` | Record evidence for a manual criterion |
 | `waive RUN_UUID --finding ID --candidate ID --reason-file FILE` | Record a specific review finding waiver |
 | `restore RUN_UUID --task ID --checkpoint COMMIT` | Restore an owned worker checkpoint |
