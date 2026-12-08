@@ -120,3 +120,14 @@ class ContextTest(unittest.TestCase):
         self.assertIn('New source-root guidance.',bundle.prompt)
         self.assertNotIn('EXCLUDED LOG SENTINEL',bundle.prompt)
         self.assertNotIn('x'*2001,bundle.prompt)
+
+    def test_reference_large_skills_switches_skills_over_4096_chars_even_under_24000(self):
+        from hashlib import sha256
+        large_skill = 'S' * 5000
+        self.skill.write_text(large_skill, encoding='utf-8')
+        expected_hash = sha256(self.skill.read_bytes()).hexdigest()
+        bundle = self.build(reference_large_skills=True)
+        self.assertLess(len(bundle.prompt), 24000)
+        self.assertIn(str(self.skill), bundle.prompt)
+        self.assertIn(expected_hash, bundle.prompt)
+        self.assertNotIn(large_skill, bundle.prompt)

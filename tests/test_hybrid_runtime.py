@@ -13,20 +13,33 @@ class HybridRuntimeTest(unittest.IsolatedAsyncioTestCase):
         f=fixture.RuntimeTest();f.setUp();self.addCleanup(f.doCleanups)
         f.config=replace(f.config,policy=replace(f.config.policy,gemini_assistance=True,gemini_model='gemini-4-hydrogen-medium'))
         calls=[]
+        worker_prompts=[]
+        orig_runner=f.runner
+        async def capturing_runner(spec,context):
+            if not spec.compatibility_probe:
+                worker_prompts.append(context.prompt)
+            return await orig_runner(spec,context)
+        f.runner=capturing_runner
         async def advisor(spec,context):
             calls.append(spec)
             with f.store._connection() as conn:
                 self.assertIsNotNone(conn.execute('SELECT 1 FROM attempts WHERE attempt_id=?',(spec.attempt_id,)).fetchone())
             self.assertEqual(spec.selection.provider,'antigravity')
-            return AttemptResult(spec.attempt_id,0,'completed',output={'version':1,'summary':'Review risks.','suggestions':[]})
-        with patch('codex_flow.hybrid.resolve_launcher',return_value=f.launcher),patch('codex_flow.hybrid.managed_advice',advisor):
+            return AttemptResult(spec.attempt_id,0,'completed',output={'version':1,'summary':'Review risks.','suggestions':['Verify file contents.']})
+        with patch('codex_flow.hybrid.resolve_launcher',return_value=f.launcher) as mock_resolve,patch('codex_flow.hybrid.managed_advice',advisor):
             runtime,run=await f.start()
             self.assertEqual(run_state(run),'awaiting_approval')
             self.assertEqual(len(calls),1)
             approve_run(run.run_id,run.events[-1]['approval_hash'],store=f.store)
             result=await advance_run(run.run_id,store=f.store,runtime_root=f.root,runtime=runtime)
         self.assertEqual(run_state(result),'completed')
-        self.assertEqual(len(calls),4)
+        self.assertEqual(len(calls),3)
+        self.assertEqual(mock_resolve.call_count,1)
+        for prompt in worker_prompts:
+            self.assertIn('Summary: Review risks.',prompt)
+            self.assertIn('- Verify file contents.',prompt)
+            self.assertNotIn('{"version":1',prompt)
+            self.assertNotIn('{"version": 1',prompt)
         self.assertEqual(result.model_calls,len(f.calls)+len(calls))
         self.assertTrue(any(e.get('type')=='checks_recorded' for e in result.events))
 

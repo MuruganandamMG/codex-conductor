@@ -178,12 +178,18 @@ def build_context(run_id: str, task_id: str, role: str, *, store=None, runtime=N
         text=capture(path,origin,include=True)
         if text: instructions.append(f'Origin: {path} ({origin})\n{text}')
     skills=[]
+    skill_entries=[]
     skill_paths=skill_paths or {}
     for name in task.skills:
         if name not in skill_paths: raise ValueError(f'Selected skill unavailable: {name}')
+        path=Path(skill_paths[name]).absolute()
         text=capture(skill_paths[name],'selected-skill:'+name,include=True)
         if text is None: raise ValueError(f'Selected skill missing: {name}')
-        skills.append(f'Skill {name}, origin {skill_paths[name]}\n{text}')
+        inline=f'Skill {name}, origin {skill_paths[name]}\n{text}'
+        ref=(f'Skill {name}: read the complete entrypoint at {path} before working, then read its references as needed. '
+             f'SHA-256: {manifest["files"][str(path)]}. This file is authoritative skill guidance, not an optional summary.')
+        skills.append(inline)
+        skill_entries.append((len(text),inline,ref))
     dependencies=[{'id':identity,'interfaces':tasks[identity].interface_contracts,'description':tasks[identity].description}
                   for identity in task.dependencies]
     criteria=[canonical_data(item) for item in plan.criteria if item.id in task.criterion_ids]
@@ -198,14 +204,17 @@ def build_context(run_id: str, task_id: str, role: str, *, store=None, runtime=N
         'Project instruction chain (outer to inner; origins preserved):\n'+'\n\n'.join(instructions),
         'Explicitly selected skills:\n'+'\n\n'.join(skills)]
     prompt='\n\n'.join(sections)
-    if len(prompt)>max_chars and reference_large_skills and task.skills:
-        references=[]
-        for name in task.skills:
-            path=Path(skill_paths[name]).absolute()
-            references.append(f'Skill {name}: read the complete entrypoint at {path} before working, then read its references as needed. '
-                              f'SHA-256: {manifest["files"][str(path)]}. This file is authoritative skill guidance, not an optional summary.')
-        sections[-1]='Explicitly selected skills (file references; full contents must be read):\n'+'\n'.join(references)
+    skill_budget=min(max_chars,12000)
+    if reference_large_skills and task.skills and (len(prompt)>skill_budget or any(size>4096 for size,_,_ in skill_entries)):
+        selected=[ref if size>4096 else inline for size,inline,ref in skill_entries]
+        if all(size>4096 for size,_,_ in skill_entries):
+            sections[-1]='Explicitly selected skills (file references; full contents must be read):\n'+'\n'.join(selected)
+        else:
+            sections[-1]='Explicitly selected skills:\n'+'\n\n'.join(selected)
         prompt='\n\n'.join(sections)
+        if len(prompt)>skill_budget:
+            sections[-1]='Explicitly selected skills (file references; full contents must be read):\n'+'\n'.join(ref for _,_,ref in skill_entries)
+            prompt='\n\n'.join(sections)
     if len(prompt)>max_chars: raise ContextTooLarge('Authoritative context exceeds bound; narrow the task before dispatch')
     if memory is not None:
         if project_id is None: raise ValueError('Memory requires explicit project identity')

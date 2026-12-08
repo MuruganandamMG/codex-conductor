@@ -31,8 +31,8 @@ async def managed_advice(spec,context):
         with result.stdout_path.open('rb') as stream:data=stream.read(64001)
         output=_parse_output(data)
         # Keep downstream context compact without cutting JSON in the middle.
-        output={'version':1,'summary':output['summary'][:1500],
-                'suggestions':[item[:500] for item in output['suggestions'][:6]]}
+        output={'version':1,'summary':output['summary'][:1200],
+                'suggestions':[item[:400] for item in output['suggestions'][:5]]}
         return replace(result,output=output)
     except (GeminiAdvisorError,OSError) as error:
         return replace(result,outcome='failed',error=getattr(error,'category','artifact-io'))

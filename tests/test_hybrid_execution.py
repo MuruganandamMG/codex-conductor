@@ -124,6 +124,51 @@ class HybridExecutionTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.model_calls, len(f.calls) + len(advice_calls))
 
+    async def test_execution_advice_uses_structured_brief_without_raw_prompt_slicing(self):
+        __import__('asyncio').get_running_loop().slow_callback_duration = 10
+        f = fixture.RuntimeTest()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.review_failures = 1
+        f.config = replace(
+            f.config,
+            policy=replace(
+                f.config.policy,
+                gemini_assistance=True,
+                gemini_model='gemini-4-hydrogen-medium',
+            ),
+        )
+        advice_prompts = []
+
+        async def advisor(spec, context):
+            advice_prompts.append((spec.selection.role, context.prompt))
+            return AttemptResult(
+                spec.attempt_id,
+                0,
+                'completed',
+                output={'version': 1, 'summary': 'Execution advice.', 'suggestions': ['Check scope.']},
+            )
+
+        with patch('codex_flow.hybrid.resolve_launcher', return_value=f.launcher), patch(
+            'codex_flow.hybrid.managed_advice', advisor
+        ):
+            runtime, run = await f.start()
+            approve_run(run.run_id, run.events[-1]['approval_hash'], store=f.store)
+            result = await advance_run(
+                run.run_id, store=f.store, runtime_root=f.root, runtime=runtime
+            )
+
+        self.assertEqual(run_state(result), 'completed')
+        exec_prompts = [(role, prompt) for role, prompt in advice_prompts if role in ('implementation', 'repair')]
+        self.assertEqual([role for role, _ in exec_prompts], ['implementation', 'repair'])
+        for role, prompt in exec_prompts:
+            self.assertNotIn('Authority: explicit user request', prompt)
+            self.assertNotIn('Execution policy:', prompt)
+            self.assertIn('Text is updated.', prompt)
+            self.assertLess(len(prompt), 6000)
+        self.assertIn('Update file.txt', exec_prompts[0][1])
+        self.assertIn('Improve implementation.', exec_prompts[1][1])
+
 
 if __name__ == '__main__':
     unittest.main()

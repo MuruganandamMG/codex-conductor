@@ -116,7 +116,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         result=await advance_run(run.run_id,store=self.store,runtime_root=self.root,runtime=runtime)
         self.assertEqual(run_state(result),'completed')
         self.assertEqual(result.model_calls,len(self.calls))
-        self.assertEqual(sum(spec.selection.role=='review' for spec in self.calls),2)
+        self.assertEqual(sum(spec.selection.role=='review' for spec in self.calls),1)
         self.assertEqual((self.repo/'file.txt').read_text(),'original\n')
         self.assertEqual(git(self.repo,'status','--porcelain=v1','-z'),original)
         self.assertTrue(any(event.get('type')=='checks_recorded' and event.get('phase')=='final' for event in result.events))
@@ -144,6 +144,26 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event.get('type')=='dependent_rebased' and event.get('task_id')=='edit2' for event in result.events))
         combined=[event for event in result.events if event.get('type')=='checks_recorded' and event.get('phase')=='combined']
         self.assertEqual([len(event['evidence']) for event in combined],[1,2])
+        self.assertEqual(sum(spec.selection.role=='review' for spec in self.calls),3)
+
+    async def test_planning_prompt_is_compact_without_duplicating_full_json_schema(self):
+        prompts=[]
+        original=self.runner
+        async def capturing_runner(spec,context):
+            if spec.selection.role=='planning' and not spec.compatibility_probe:
+                prompts.append(context.prompt)
+            return await original(spec,context)
+        runtime=create_runtime(self.store,self.root,workspace_manager=self.manager,runner=capturing_runner,reporter=self.reporter,env=os.environ)
+        run=await start_run(self.repo,'Update file.txt to updated.',self.config,store=self.store,runtime_root=self.root,runtime=runtime)
+        self.assertEqual(run_state(run),'awaiting_approval')
+        self.assertEqual(len(prompts),1)
+        prompt=prompts[0]
+        self.assertNotIn('$schema',prompt)
+        self.assertNotIn('additionalProperties',prompt)
+        self.assertIn('write_scopes',prompt)
+        self.assertIn('checks[].environment',prompt)
+        self.assertIn('skills',prompt)
+        self.assertLess(len(prompt),5000)
 
     async def test_final_review_repairs_are_charged_and_rechecked_before_completion(self):
         runtime,run=await self.start()
