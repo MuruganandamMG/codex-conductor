@@ -379,6 +379,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Allowed criterion IDs: ["c"]',review_prompts[0])
         self.assertIn('Your prior review response was rejected',review_prompts[1])
 
+        self.calls.clear()
         runtime2,run2=await self.start()
         approve_run(run2.run_id,run2.events[-1]['approval_hash'],store=self.store)
         async def always_bad_review(spec,context):
