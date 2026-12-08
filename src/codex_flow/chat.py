@@ -56,7 +56,7 @@ def _bound_history(history):
     return bounded
 
 
-def _chat_prompt(prompt, history):
+def _chat_prompt(prompt, history, *, context_summary="", pinned_context=()):
     lines = [
         "You are in read-only repository inspection and intent-classification mode.",
         "Do not edit files, apply patches, or execute mutating commands.",
@@ -69,6 +69,14 @@ def _chat_prompt(prompt, history):
         '- intent="clarify": For ambiguous requests where the goal or target is unclear. '
         'Ask a concise clarifying question in "message" and set "request" to "".',
     ]
+    pins = [str(item).strip() for item in (pinned_context or ()) if str(item).strip()]
+    if pins:
+        lines.append(
+            "Pinned session context (user-specified notes):\n"
+            + "\n".join(f"- {item}" for item in pins)
+        )
+    if isinstance(context_summary, str) and context_summary.strip():
+        lines.append(f"Compacted conversation summary:\n{context_summary.strip()}")
     if history:
         lines.append("Recent conversation (bounded in memory):")
         for entry in history:
@@ -118,7 +126,17 @@ async def _prepare_chat(repo, cancel_event, model_override=None):
     raise Unavailable("chat-controls-unverified")
 
 
-async def ask(repo, prompt, *, history=(), resume=None, cancel_event=None, model_override=None) -> dict:
+async def ask(
+    repo,
+    prompt,
+    *,
+    history=(),
+    context_summary="",
+    pinned_context=(),
+    resume=None,
+    cancel_event=None,
+    model_override=None,
+) -> dict:
     """Run one noninteractive read-only Codex exec turn and classify intent."""
     _guard_worker()
     repo = Path(repo).resolve()
@@ -160,7 +178,12 @@ async def ask(repo, prompt, *, history=(), resume=None, cancel_event=None, model
         argv.extend(("resume", resume))
     argv.append("-")
 
-    stdin_text = _chat_prompt(prompt, bounded_history)
+    stdin_text = _chat_prompt(
+        prompt,
+        bounded_history,
+        context_summary=context_summary,
+        pinned_context=pinned_context,
+    )
     with preview_telemetry():
         result, stdout_bytes, _ = await private_capture(
             argv,

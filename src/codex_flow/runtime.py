@@ -20,6 +20,7 @@ from .contracts import (AttemptSpec, ContextBundle, ModelCandidate, ModelSelecti
                         TaskSpec, canonical_data, parse_plan)
 from .graph import _invalidated, _active
 from .integration import integrate_result, reconcile_integration
+from .memory import Memory
 from .privacy import ensure_private_root
 from .recovery import latest_event, run_state
 from .review import parse_review
@@ -33,7 +34,7 @@ class RuntimeUnavailable(RuntimeError): pass
 
 class Runtime:
     def __init__(self, store, runtime_root, *, workspace_manager=None, runner=run_stage,
-                 reporter=probe_environment, env=None, skill_paths=None, checkout_root=None):
+                 reporter=probe_environment, env=None, skill_paths=None, checkout_root=None, memory=None):
         self.store=store
         self.root=Path(runtime_root)
         self.workspace_manager=workspace_manager or WorkspaceManager(self.root,
@@ -61,6 +62,12 @@ class Runtime:
         self._agy_launchers={}
         self._advance_locks={}
         self._parallel_runs=set()
+        self._memory=memory
+
+    def _memory_store(self):
+        if self._memory is None:
+            self._memory=Memory(self.root/'memory')
+        return self._memory
 
     def _append(self,run_id,event):
         run=self.store.read_run(run_id)
@@ -310,6 +317,7 @@ class Runtime:
         run=self.store.read_run(run_id)
         bundle=build_context(run_id,task.id,role,store=self.store,plan=plan,workspace=workspace,
                              explicit_request=run.request_ref,skill_paths=self._skills(task,run.config.repo),
+                             memory=self._memory_store(),project_id=str(run.config.repo.resolve()),
                              env=self.env,attempt_id=spec.attempt_id,reference_large_skills='shell' in spec.required_tools)
         prompt=bundle.prompt+'\n\n'+extra
         if len(prompt)>32000: raise RuntimeUnavailable('Runtime handoff exceeds bound')
@@ -464,7 +472,10 @@ class Runtime:
             for stream in ('stdout','stderr'):
                 try:
                     path=_safe_path(Path(item[stream+'_path']))
-                    if not path.is_relative_to(artifact_root): raise ValueError('Outside check artifacts')
+                    # Windows may serialize an 8.3 parent name using its long
+                    # spelling. Both paths passed the no-reparse check above.
+                    if not path.resolve().is_relative_to(artifact_root.resolve()):
+                        raise ValueError('Outside check artifacts')
                     with path.open('rb') as handle:
                         before=os.fstat(handle.fileno())
                         excerpt=handle.read(excerpt_bytes*4+overlap)
@@ -533,7 +544,21 @@ class Runtime:
             if not await self._control_gate(run_id): return
             result=await integrate_result(run_id,task_id,commit,store=self.store,workspace_manager=self.workspace_manager,
                                           combined_check=combined,plan=plan)
-            if result.status!='integrated' and run_state(self.store.read_run(run_id))=='running': self._append(run_id,{'type':'needs_attention','reason':result.reason,'task_id':task_id})
+            if result.status=='integrated':
+                try:
+                    summary=f'Task {task_id} completed ({commit[:12]}): {task.description}'[:2000]
+                    task_hash=hashlib.sha256(json.dumps(canonical_data(task),sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
+                    plan_hash=hashlib.sha256(json.dumps(canonical_data(plan),sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
+                    self._memory_store().record_decision(
+                        str(config.repo.resolve()),
+                        'task_summary',
+                        summary,
+                        {f'task:{task_id}':task_hash,'plan':plan_hash},
+                    )
+                except Exception:
+                    pass
+            elif run_state(self.store.read_run(run_id))=='running':
+                self._append(run_id,{'type':'needs_attention','reason':result.reason,'task_id':task_id})
             return
         self._append(run_id,{'type':'needs_attention','reason':'repair-budget-exhausted','task_id':task_id})
 

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from . import telemetry
 from .recovery import latest_event, run_state
+from .session_context import SessionContext
 
 
 _UNRESOLVED_RUN_STATES = ('created', 'approved', 'running', 'paused', 'cancelling', 'awaiting_approval')
@@ -49,8 +50,7 @@ class FlowBackend:
         self._hybrid_overrides = {}
         self._chat_models = {}
         self.run_id = None
-        self.history = []
-        self._clarifying = []
+        self._context = SessionContext()
         self._critical, self._stream = SimpleQueue(), Queue(maxsize=512)
         self._loop, self._thread = None, None
         self._ready = threading.Event()
@@ -64,6 +64,31 @@ class FlowBackend:
         self._attempt_status, self._log_offsets = {}, {}
         self._state_lock = threading.Lock()
         self._shutdown_future = None
+
+    @property
+    def history(self):
+        return self._context.history
+
+    @history.setter
+    def history(self, value):
+        self._context.history = value
+
+    @property
+    def _clarifying(self):
+        return self._context.clarifying
+
+    @_clarifying.setter
+    def _clarifying(self, value):
+        self._context.clarifying = list(value)
+
+    def _publish_context(self):
+        self.publish({
+            'type': 'context',
+            'status': self._context.status_line(),
+            'usage_percent': self._context.usage_percent(),
+            'messages': len(self._context.history),
+            'pins': len(self._context.pins),
+        })
 
     def publish(self, event):
         if event.get('type') == 'run':
@@ -249,8 +274,11 @@ class FlowBackend:
         from .config import codex_model_settings, load_config
 
         repo = self.repo
-        roles = load_config(repo, {'roles': self._model_overrides.get(repo, {})}).roles
+        config = load_config(repo, {'roles': self._model_overrides.get(repo, {})})
+        roles = config.roles
         chat = self._chat_models.get(repo)
+        if chat is None and config.conversation is not None:
+            chat = config.conversation.model, config.conversation.effort
         if chat is None:
             model, effort, _ = codex_model_settings(Path.home())
             chat = model, effort
@@ -302,20 +330,30 @@ class FlowBackend:
                 candidate = ModelCandidate(change['model'], change['effort'])
                 if candidate.model.startswith('-'):
                     raise ValueError('Enter an exact model ID.')
-                validated.append((role, tier, candidate))
+                from .config import _pool
+                pool = change.get('pool', [{'model': candidate.model, 'effort': candidate.effort}])
+                candidates = _pool(pool, 'model pool')
+                if not candidates or candidates[0] != candidate or any(item.model.startswith('-') for item in candidates):
+                    raise ValueError('Invalid model pool.')
+                validated.append((role, tier, candidate, pool))
             # Validate the complete batch before committing any session overrides.
+            saved = None
+            if values.get('save_default', False):
+                from .config import save_model_defaults
+                saved = save_model_defaults(changes, hybrid)
             if hybrid is not None:
                 self._hybrid_overrides[repo] = hybrid
             roles = self._model_overrides.get(repo, {}).copy()
-            for role, tier, candidate in validated:
+            for role, tier, candidate, pool in validated:
                 if role == 'conversation':
                     self._chat_models[repo] = candidate.model, candidate.effort
                 else:
-                    pool = [{'model': candidate.model, 'effort': candidate.effort}]
                     roles[role] = {**roles.get(role, {}), tier: pool}
             if validated or hybrid is not None:
                 self._model_overrides[repo] = roles
-                self.publish({'type': 'answer', 'message': f'Applied {len(validated) + int(hybrid is not None)} model setting(s) for this project session.'})
+                message = (f'Saved model defaults for future sessions and projects in {saved}.' if saved else
+                           f'Applied {len(validated) + int(hybrid is not None)} model setting(s) for this project session.')
+                self.publish({'type': 'answer', 'message': message})
             return
         if action == 'project':
             if self._busy or self._chat_cancellations: raise ValueError('Finish or cancel current work before changing projects.')
@@ -327,7 +365,8 @@ class FlowBackend:
             with self._state_lock:
                 self.repo,self.run_id,self._seen_version=path,None,None
                 self._attempt_status.clear(); self._log_offsets.clear()
-            self.history,self._clarifying=[],[]
+            self._context.clear(include_pins=True)
+            self._publish_context()
             self.publish({'type':'project','path':str(path)})
             return
         if action == 'runs':
@@ -444,6 +483,9 @@ class FlowBackend:
         from .controller import approve_run, start_run
         if not request.strip() or len(request.encode('utf-8')) > 1024 * 1024:
             raise ValueError('Request must be nonempty and no larger than 1 MiB')
+        if self._context.pins:
+            pinned = '\n'.join(f'- {item}' for item in self._context.pins)
+            request = f'{request.rstrip()}\n\nPinned session context:\n{pinned}'
         with self._execution():
             from .cli import _prepare_repository
             self.repo = _prepare_repository(self.repo,announce=False)
@@ -496,16 +538,22 @@ class FlowBackend:
             telemetry.emit({'type':'stage','state':'running','message':'Read-only project inspection'})
             try:
                 options = {}
-                if self.ask is None and self.repo in self._chat_models:
-                    options['model_override'] = self._chat_models[self.repo]
+                if self.ask is None:
+                    _, _, chat = self.model_settings()
+                    if all(chat):
+                        options['model_override'] = chat
+                if self._context.summary:
+                    options['context_summary'] = self._context.summary
+                if self._context.pins:
+                    options['pinned_context'] = tuple(self._context.pins)
                 answer = await default_ask(self.repo, line, history=tuple(self.history),
                                            cancel_event=cancellation, **options)
                 if not isinstance(answer, dict) or answer.get('intent') not in ('answer','change','clarify'):
                     raise ValueError('Invalid conversation response')
                 blocked_change = answer['intent'] == 'change' and (self._busy or self._has_unresolved_run())
                 reply = self._busy_notice() if blocked_change else answer['message']
-                self.history.extend(({'role':'user','content':line}, {'role':'assistant','content':reply}))
-                self.history = self.history[-12:]
+                self._context.record_turn(line, reply)
+                self._publish_context()
                 if not blocked_change:
                     self.publish({'type':'answer','message':reply})
                 telemetry.emit({'type':'stage','state':'completed','message':'Read-only response verified'})
@@ -573,6 +621,71 @@ class FlowBackend:
                 self.publish({'type':'notice','message':'Type your question directly in the persistent input bar.'})
                 return
             return await self._question(tail)
+        if command == 'context':
+            sub_raw = tail.strip()
+            sub, _, rest = sub_raw.partition(' ')
+            sub_lower = sub.lower()
+            if not sub_raw or sub_lower == 'show':
+                run = self._run() if self.run_id and self.store else None
+                self.publish({
+                    'type': 'document',
+                    'title': 'Context',
+                    'text': self._context.format_report(self.repo, runtime_root=self.root, run=run),
+                })
+                return
+            if sub_lower == 'pin':
+                index = self._context.pin(rest)
+                self._publish_context()
+                self.publish({'type': 'notice', 'message': f'Pinned context note #{index}.'})
+                return
+            if sub_lower == 'unpin':
+                removed = self._context.unpin(rest)
+                self._publish_context()
+                self.publish({'type': 'notice', 'message': f'Removed {removed} pinned context note(s).'})
+                return
+            if sub_lower == 'clear':
+                arg = rest.strip().lower()
+                if arg not in ('', 'all'):
+                    raise ValueError('Usage: /context clear [all]')
+                include_pins = arg == 'all'
+                self._context.clear(include_pins=include_pins)
+                self._publish_context()
+                self.publish({
+                    'type': 'notice',
+                    'message': ('Cleared all session context including pinned notes.'
+                                if include_pins else 'Cleared conversation history and summary.'),
+                })
+                return
+            if sub_lower == 'compact':
+                command, tail = 'compact', rest
+            else:
+                raise ValueError('Usage: /context [show | pin NOTE | unpin N|all | clear [all] | compact [focus]]')
+        if command == 'compact':
+            res = self._context.compact(tail.strip())
+            self._publish_context()
+            if res.compacted_messages == 0:
+                self.publish({'type': 'notice', 'message': 'No conversation history to compact.'})
+            else:
+                self.publish({
+                    'type': 'notice',
+                    'message': (
+                        f'Compacted {res.compacted_messages} message(s), kept {res.kept_messages}: '
+                        f'{res.before_chars:,} -> {res.after_chars:,} chars '
+                        f'(~{res.before_tokens:,} -> ~{res.after_tokens:,} tokens).'
+                    ),
+                })
+            return
+        if command == 'clear':
+            if tail.strip():
+                raise ValueError('Usage: /clear')
+            self._context.clear(include_pins=False)
+            self._publish_context()
+            pins_note = (
+                f' ({len(self._context.pins)} pinned note(s) kept; use /context clear all to remove)'
+                if self._context.pins else ''
+            )
+            self.publish({'type': 'notice', 'message': 'Cleared conversation history and summary.' + pins_note})
+            return
         if command == 'help':
             self.publish({'type':'document','title':'Help','text':HELP})
             return
@@ -582,7 +695,9 @@ class FlowBackend:
             if len(args) != 1: raise ValueError('Usage: /project "PATH"')
             repo = (self.repo / Path(args[0]).expanduser()).resolve()
             if not repo.is_dir(): raise ValueError('Project folder does not exist')
-            self.repo, self.history, self._clarifying = repo, [], []
+            self.repo = repo
+            self._context.clear(include_pins=True)
+            self._publish_context()
             self.publish({'type':'notice','message':f'Project · {repo}'})
             return
         args = _arguments(tail)
@@ -735,6 +850,10 @@ No text is sent to an active worker terminal.
 /hybrid on|off               Gemini via agy planning, execution, repair and review for new runs (medium effort)
 /permissions auto-approve     Auto-approve new validated plans for this project and session
 /permissions manual            Require approval for new plans
+/chat                         Ask a read-only question
+/context [show|pin|unpin|clear] Inspect or manage session context and pinned notes
+/compact [focus]              Compact older conversation turns into a bounded summary
+/clear                        Clear conversation history and compacted summary
 /plan                         Inspect the complete current plan and exact hash
 /approve EXACT_PLAN_HASH      Approve the displayed plan, then execute
 /pause                        Request a pause for the whole run at a safe boundary

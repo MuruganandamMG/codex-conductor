@@ -360,6 +360,7 @@ class FlowApp(App):
         self._notice('Ask about your project, or describe a change to prepare a plan. Progress appears in Activity.')
         self._update_activity_view()
         self._refresh_status()
+        self._status('#conversation-heading', 'Conversation · Context 0%')
         self._resize_layout(self.size.width)
         self.backend.start()
         self._ui(HistoryInput).focus()
@@ -585,8 +586,11 @@ class FlowApp(App):
             elif kind == 'ui_options':
                 from .ui_dialogs import ChoiceDialog
                 self.push_screen(ChoiceDialog(event['action'],event['items'],event.get('run_id')),self._ui_result)
+            elif kind == 'context':
+                self._status('#conversation-heading', f"Conversation · {event.get('status', 'Context 0%')}")
             elif kind == 'project':
                 self.live=LiveState()
+                self._status('#conversation-heading', 'Conversation · Context 0%')
                 self._details_document = None
                 self._run_notice_document = None
                 self.selected = None

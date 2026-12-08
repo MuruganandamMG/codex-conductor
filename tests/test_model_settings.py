@@ -50,6 +50,22 @@ class _ModelDialogHarness(App):
 
 
 class ModelDialogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_save_defaults_includes_current_settings_and_preserves_fallbacks(self):
+        roles = _default_roles()
+        roles['review'] = RoleConfig(normal=(ModelCandidate('review-a', 'medium'), ModelCandidate('review-b', 'medium')))
+        dialog = ModelDialog(Path('D:/mock-repo'), roles, ('chat-init', 'medium'),
+                             load_catalog=lambda _repo: ((), None))
+        app = _ModelDialogHarness(dialog)
+        async with app.run_test(size=(80, 30)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertTrue(await pilot.click('#save-model-default'))
+            await pilot.pause()
+            result, = app.results
+            self.assertTrue(result['save_default'])
+            review = next(item for item in result['changes'] if item['role'] == 'review')
+            self.assertEqual([item['model'] for item in review['pool']], ['review-a', 'review-b'])
+
     async def test_visiting_unsupported_saved_effort_does_not_create_an_edit(self):
         dialog = ModelDialog(
             Path('D:/mock-repo'), _default_roles(), ('chat-init', 'high'),

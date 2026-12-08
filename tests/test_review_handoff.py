@@ -84,6 +84,17 @@ class ReviewHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(payload['logs']['stdout']['excerpt']), 2100)
         self.assertEqual(payload['candidate_fingerprint'], self.manager.fingerprint(self.workspace))
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows 8.3 path spelling')
+    async def test_review_accepts_long_spelling_of_owned_short_artifact_root(self):
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(self.root), buffer, len(buffer))
+        if not length or length >= len(buffer) or buffer.value.casefold() == str(self.root).casefold():
+            self.skipTest('No distinct 8.3 path is available')
+        self.runtime.root = Path(buffer.value)
+        await self.run_check()
+        self.assertTrue((await self.review()).accepted)
+
     async def test_repeated_long_secret_cannot_leak_after_excerpt_redaction(self):
         self.runtime.check_env['EXAMPLE_SECRET'] = 'S' * 3000
         self.check = replace(self.check, argv=(sys.executable, '-B', '-c',

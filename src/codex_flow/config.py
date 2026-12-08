@@ -1,5 +1,7 @@
 from dataclasses import fields, replace
 import os
+import json
+import tempfile
 from pathlib import Path
 import tomllib
 from types import MappingProxyType
@@ -9,7 +11,14 @@ from .contracts import Budget, ConfigOrigin, ExecutionPolicy, ModelCandidate, Ro
 
 _ROLES = ("exploration", "planning", "implementation", "repair", "review")
 _TIERS = ("normal", "strong")
-_SECTIONS = ("budget", "policy", "roles")
+_SECTIONS = ("budget", "policy", "roles", "conversation")
+_DEFAULT_MODELS = {
+    "exploration": ("gpt-6.1-terra", "gpt-6-luna"),
+    "planning": ("gpt-6.2-astra",),
+    "implementation": ("gpt-6.2-sol",),
+    "repair": ("gpt-6-luna",),
+    "review": ("gpt-6-luna", "gpt-6.1-terra"),
+}
 
 
 def _read_toml(path: Path, *, required: bool = False) -> dict[str, object]:
@@ -74,13 +83,6 @@ def codex_model_settings(home: Path) -> tuple[str, str, Path]:
             effort if isinstance(effort, str) else "", path)
 
 
-def _codex_default(home: Path) -> tuple[tuple[ModelCandidate, ...], ConfigOrigin]:
-    model, effort, path = codex_model_settings(home)
-    if not model or not effort:
-        return (), "default"
-    return (ModelCandidate(model, effort),), path
-
-
 def load_config(repo: Path, overrides: dict[str, object]) -> RunConfig:
     """Resolve a fresh configuration revision from defaults, global, project, and CLI settings."""
     repo = repo.resolve()
@@ -95,16 +97,20 @@ def load_config(repo: Path, overrides: dict[str, object]) -> RunConfig:
         project_path = (repo / Path(selected).expanduser()).resolve()
 
     budget = Budget()
-    policy = ExecutionPolicy()
-    default_pool, pool_origin = _codex_default(home)
-    roles = {role: RoleConfig(normal=default_pool) for role in _ROLES}
+    policy = ExecutionPolicy(gemini_assistance=True, gemini_model="gemini-4-hydrogen-medium")
+    roles = {}
+    for role, models in _DEFAULT_MODELS.items():
+        pool = tuple(ModelCandidate(model, "medium") for model in models)
+        roles[role] = RoleConfig(normal=pool, strong=pool)
+    conversation = ModelCandidate("gpt-6-sol", "medium")
     budget_fields = tuple(field.name for field in fields(Budget))
     policy_fields = tuple(field.name for field in fields(ExecutionPolicy))
     origins: dict[str, ConfigOrigin] = {
         **{f"budget.{name}": "default" for name in budget_fields},
         **{f"policy.{name}": "default" for name in policy_fields},
-        **{f"roles.{role}.normal": pool_origin for role in _ROLES},
+        **{f"roles.{role}.normal": "default" for role in _ROLES},
         **{f"roles.{role}.strong": "default" for role in _ROLES},
+        "conversation": "default",
     }
     layers: tuple[tuple[dict[str, object], ConfigOrigin, bool], ...] = (
         (_read_toml(global_path), global_path, False),
@@ -113,6 +119,11 @@ def load_config(repo: Path, overrides: dict[str, object]) -> RunConfig:
     )
     for data, origin, project in layers:
         settings = _table(data, _SECTIONS, "Configuration")
+        if "conversation" in settings:
+            conversation, = _pool([settings["conversation"]], "conversation")
+            if conversation.model.startswith("-"):
+                raise ValueError("conversation requires an exact model ID")
+            origins["conversation"] = origin
         budget_values = _table(settings.get("budget", {}), budget_fields, "budget")
         budget = replace(budget, **budget_values)
         origins.update((f"budget.{name}", origin) for name in budget_values)
@@ -133,10 +144,63 @@ def load_config(repo: Path, overrides: dict[str, object]) -> RunConfig:
         "budget": budget,
         "policy": policy,
         "roles": roles,
+        "conversation": conversation,
         "origins": origins,
         "selected_project_config": project_path if selected is not None else None,
     })
-    return RunConfig(repo, budget, policy, MappingProxyType(roles), MappingProxyType(origins), revision_hash)
+    return RunConfig(repo, budget, policy, MappingProxyType(roles), MappingProxyType(origins), revision_hash, conversation)
+
+
+def save_model_defaults(changes, hybrid=None) -> Path:
+    """Atomically save user model preferences, preserving other configuration values."""
+    path = Path.home() / ".codex-flow" / "config.toml"
+    data = _read_toml(path)
+    # Work on parsed data only; never write until the complete batch is valid.
+    for change in changes:
+        role, tier = change["role"], change["tier"]
+        if role not in (*_ROLES, "conversation") or tier not in _TIERS:
+            raise ValueError("Choose a supported model stage and tier")
+        candidate, = _pool([{"model": change["model"], "effort": change["effort"]}], "model default")
+        if candidate.model.startswith("-") or (role == "conversation" and tier != "normal"):
+            raise ValueError("Choose a supported exact model default")
+        pair = {"model": candidate.model, "effort": candidate.effort}
+        if role == "conversation":
+            data[role] = pair
+        else:
+            pool = change.get("pool", [pair])
+            parsed = _pool(pool, "model default pool")
+            if not parsed or parsed[0] != candidate or any(item.model.startswith("-") for item in parsed):
+                raise ValueError("Invalid model default pool")
+            data.setdefault("roles", {}).setdefault(role, {})[tier] = pool
+    if hybrid is not None:
+        if set(hybrid) != {"gemini_assistance", "gemini_model"}:
+            raise ValueError("Invalid Gemini settings")
+        ExecutionPolicy(**hybrid)
+        data.setdefault("policy", {}).update(hybrid)
+
+    def value(item):
+        if isinstance(item, dict):
+            return "{ " + ", ".join(f"{json.dumps(key)} = {value(val)}" for key, val in item.items()) + " }"
+        if isinstance(item, list):
+            return "[" + ", ".join(value(val) for val in item) + "]"
+        if type(item) in (str, bool, int):
+            return json.dumps(item, ensure_ascii=False)
+        raise ValueError("Unsupported configuration value")
+
+    content = "\n".join(f"{json.dumps(key)} = {value(item)}" for key, item in data.items()) + "\n"
+    tomllib.loads(content)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=".model-defaults-", suffix=".toml", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return path
 
 
 def default_runtime_root() -> Path:

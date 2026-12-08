@@ -15,11 +15,11 @@ class HybridConfigTests(IsolatedRepositoryTest):
     def project_config(self):
         return self.repo / ".codex-flow.toml"
 
-    def test_defaults_keep_openai_invariant_and_disable_gemini_assistance(self):
+    def test_defaults_keep_openai_invariant_and_enable_hydrogen_advice(self):
         config = load_config(self.repo, {})
         self.assertEqual((config.policy.provider, config.policy.auth_mode), ("openai", "chatgpt"))
-        self.assertFalse(config.policy.gemini_assistance)
-        self.assertEqual(config.policy.gemini_model, "")
+        self.assertTrue(config.policy.gemini_assistance)
+        self.assertEqual(config.policy.gemini_model, "gemini-4-hydrogen-medium")
         self.assertEqual(config.origins["policy.gemini_assistance"], "default")
         self.assertEqual(config.origins["policy.gemini_model"], "default")
 
@@ -57,6 +57,7 @@ class HybridConfigTests(IsolatedRepositoryTest):
         self.assertEqual(config.origins["policy.gemini_model"], "cli")
 
     def test_project_cannot_enable_gemini_assistance_without_global_authority(self):
+        self.write(self.global_config, '[policy]\ngemini_assistance = false\n')
         self.write(
             self.project_config,
             '[policy]\ngemini_assistance = true\ngemini_model = "gemini-4-hydrogen-medium"\n',
@@ -105,7 +106,7 @@ class HybridConfigTests(IsolatedRepositoryTest):
                 load_config(self.repo, {"policy": {"gemini_assistance": True, "gemini_model": bad_id}})
 
         with self.assertRaises(ValueError):
-            load_config(self.repo, {"policy": {"gemini_assistance": True}})
+            load_config(self.repo, {"policy": {"gemini_assistance": True, "gemini_model": ""}})
 
         with self.assertRaises(ValueError) as error:
             load_config(self.repo, {"policy": {"gemini_model": "sentinel-hidden-value"}})

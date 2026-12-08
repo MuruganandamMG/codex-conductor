@@ -86,7 +86,9 @@ Choose **Record manual decision** from **Run actions** to enter evidence or a wa
 
 ## Configuration and files
 
-In the terminal, choose **Models**, enter `/model`, or press **F8**. Select a stage, choose a model or enter its exact ID, and choose the reasoning effort. For orchestration roles, pick **Normal** or **Strong** to edit that risk tier. Drafts stay when you switch stages or tiers; an asterisk marks edited stages and a counter shows pending changes. Select **Apply all** to save every edited entry together, or **Cancel** to discard the drafts. Invalid entries are shown before anything is saved. Changes apply to new work in the selected project for the current terminal session. Use the configuration files below for settings that should survive a restart.
+In the terminal, choose **Models**, enter `/model`, or press **F8**. Select a stage, choose a model or enter its exact ID, and choose the reasoning effort. For orchestration roles, pick **Normal** or **Strong** to edit that risk tier. Drafts stay when you switch stages or tiers; an asterisk marks edited stages and a counter shows pending changes. **Apply for session** applies every edited entry to new work in this project temporarily. **Save as default** saves the displayed model and Gemini settings in `~/.codex-flow/config.toml` for future sessions and projects, and applies them to this session. **Cancel** discards the drafts. Invalid entries are shown before anything is saved; a failed write leaves session settings unchanged. Existing project configuration takes precedence over saved user defaults when reopening Flow. Approved runs keep their existing settings.
+
+The built-in defaults use medium effort: Sol 6 for inline Q&A, Terra 6.1 for exploration (Luna 6 fallback), Astra 6.2 for planning, Sol 6.2 for execution, Luna 6 for repair, and Luna 6 for review (Terra 6.1 fallback). Both risk tiers use these defaults. Gemini Hydrogen medium supplies advisory context by default; `/hybrid off` disables it for new runs in the current session. Models remain subject to capability verification before execution.
 
 Choose **Run actions**, then **Plan permissions**, or enter `/permissions` to choose between manual approval and auto-approval. The current approval mode stays visible in the top bar. Use `/permissions auto-approve` or `/permissions manual` to switch directly. Auto-approval starts work on new validated plans created in the current project and terminal session. Plans already waiting for approval still require review.
 
@@ -237,5 +239,7 @@ $env:PYTHONPATH = "$repo\src;$repo\.venv\Lib\site-packages"
 ```
 
 The [Windows CI workflow](../.github/workflows/windows-tests.yml) uses `actions/setup-python` to provide a direct interpreter. The suite uses fixtures and does not sign in to Codex.
+
+Hybrid advice starts `agy` in a fresh temporary directory, so repository `AGENTS.md` and `GEMINI.md` files cannot enter its prompt through CLI instruction discovery. Flow still sends the bounded task brief, denies tools, enforces a timeout, and validates the structured reply. If the temporary directory inherits instruction files or Antigravity has personal or plugin rules, Flow fails that advisory attempt instead of using advice with hidden instructions. Remove those rules or turn off hybrid advice for that run.
 
 The unified live terminal and approved run lifecycle are implemented, including saved-run selection in the terminal. Worktree and disk-usage inspection, cleanup, and unified maintenance commands remain planned. The source installer is the current entry point for installation, upgrades, and uninstall.

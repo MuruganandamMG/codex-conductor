@@ -7,6 +7,23 @@ from codex_flow.config import load_config
 
 
 class ConfigTests(IsolatedRepositoryTest):
+    def test_conversation_defaults_precedence_and_validation(self):
+        self.assertEqual(load_config(self.repo, {}).conversation.model, "gpt-6-sol")
+        self.write(self.global_config, '[conversation]\nmodel = "gpt-6-sol"\neffort = "medium"\n')
+        saved = load_config(self.repo, {})
+        self.assertEqual(saved.conversation.model, "gpt-6-sol")
+        self.assertEqual(saved.origins["conversation"], self.global_config)
+        from codex_flow.store import _config, _json
+        self.assertEqual(_config(_json(saved)), saved)
+        self.write(self.project_config, '[conversation]\nmodel = "project-chat"\neffort = "high"\n')
+        project = load_config(self.repo, {})
+        self.assertEqual(project.conversation.model, "project-chat")
+        self.assertNotEqual(project.revision_hash, saved.revision_hash)
+        for invalid in ({"model": "missing-effort"}, {"model": "-flag", "effort": "medium"},
+                        {"model": "valid", "effort": "medium", "unknown": True}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                load_config(self.repo, {"conversation": invalid})
+
     @property
     def global_config(self):
         return self.home / ".codex-flow" / "config.toml"
@@ -119,9 +136,9 @@ normal = [{model = "project-implementation", effort = "low"}]
         self.assertEqual(config.roles["implementation"].normal[0].model, "project-implementation")
         self.assertEqual(config.roles["implementation"].strong[0].model, "global-strong")
         self.assertEqual(config.roles["review"].normal[0].model, "cli-review")
-        self.assertEqual(config.roles["planning"].strong, ())
+        self.assertEqual(config.roles["planning"].strong[0].model, "gpt-6.2-astra")
 
-    def test_inherits_only_codex_model_and_effort_as_unverified(self):
+    def test_app_model_defaults_are_independent_of_codex_settings_and_unverified(self):
         codex_home = self.home / "custom-codex"
         os.environ["CODEX_HOME"] = str(codex_home)
         self.write(codex_home / "config.toml", """
@@ -136,12 +153,44 @@ secret = "sentinel-hidden-value"
             set(config.roles),
             {"exploration", "planning", "implementation", "repair", "review"},
         )
-        for role in config.roles.values():
-            candidate, = role.normal
-            self.assertEqual((candidate.model, candidate.effort), ("inherited-model", "inherited-effort"))
-            self.assertEqual(candidate.status, "unverified")
+        expected = {"exploration": "gpt-6.1-terra", "planning": "gpt-6.2-astra",
+                    "implementation": "gpt-6.2-sol", "repair": "gpt-6-luna", "review": "gpt-6-luna"}
+        for name, role in config.roles.items():
+            for tier in (role.normal, role.strong):
+                self.assertEqual(tier[0].model, expected[name])
+                self.assertTrue(all(item.effort == "medium" and item.status == "unverified" for item in tier))
         self.assertEqual(config.policy.provider, "openai")
         self.assertNotIn("sentinel-hidden-value", repr(config.origins))
+
+    def test_saving_defaults_preserves_policy_budget_and_other_roles(self):
+        from codex_flow.config import save_model_defaults
+        self.write(self.global_config, '[budget]\nmax_model_calls = 42\n[policy]\nallowed_tools = ["shell"]\n')
+        save_model_defaults([
+            dict(role="conversation", tier="normal", model="saved-chat", effort="high"),
+            dict(role="planning", tier="strong", model="saved-plan", effort="medium"),
+        ], {"gemini_assistance": False, "gemini_model": "gemini-4-hydrogen-medium"})
+        config = load_config(self.repo, {})
+        self.assertEqual(config.conversation.model, "saved-chat")
+        self.assertEqual(config.roles["planning"].strong[0].model, "saved-plan")
+        self.assertEqual(config.roles["review"].normal[1].model, "gpt-6.1-terra")
+        self.assertEqual(config.budget.max_model_calls, 42)
+        self.assertEqual(config.policy.allowed_tools, ("shell",))
+        self.assertFalse(config.policy.gemini_assistance)
+
+    def test_failed_default_save_keeps_previous_file(self):
+        from unittest.mock import patch
+        from codex_flow.config import save_model_defaults
+        original = '[budget]\nmax_model_calls = 42\n'
+        self.write(self.global_config, original)
+        changes = [dict(role="planning", tier="normal", model="saved-plan", effort="medium")]
+        with patch('codex_flow.config.os.replace', side_effect=OSError('write failed')):
+            with self.assertRaises(OSError):
+                save_model_defaults(changes)
+        self.assertEqual(self.global_config.read_text(), original)
+        self.assertEqual(list(self.global_config.parent.glob('.model-defaults-*')), [])
+        with self.assertRaises(ValueError):
+            save_model_defaults(changes + [dict(role="invalid", tier="normal", model="bad", effort="medium")])
+        self.assertEqual(self.global_config.read_text(), original)
 
     def test_bad_config_does_not_echo_secret_values(self):
         self.write(self.global_config, '[policy]\nprovider = "sentinel-hidden-value"\n')

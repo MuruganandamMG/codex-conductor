@@ -36,7 +36,8 @@ def _config(data):
     data = json.loads(data)
     return RunConfig(Path(data['repo']), Budget(**data['budget']), ExecutionPolicy(**{**data['policy'], 'allowed_tools': tuple(data['policy']['allowed_tools'])}),
         {key: RoleConfig(**{tier: tuple(ModelCandidate(**item) for item in pool) for tier, pool in role.items()}) for key, role in data['roles'].items()},
-        {key: value if value in ('default', 'cli') else Path(value) for key, value in data['origins'].items()}, data['revision_hash'])
+        {key: value if value in ('default', 'cli') else Path(value) for key, value in data['origins'].items()}, data['revision_hash'],
+        ModelCandidate(**data['conversation']) if data.get('conversation') is not None else None)
 
 
 class Store:

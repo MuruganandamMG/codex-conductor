@@ -180,6 +180,7 @@ class RunConfig:
     roles: Mapping[str, RoleConfig]
     origins: Mapping[str, ConfigOrigin]
     revision_hash: str
+    conversation: ModelCandidate | None = None
 
     @property
     def initial_model_processes(self) -> int:

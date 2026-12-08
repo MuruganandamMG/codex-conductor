@@ -90,10 +90,12 @@ class ManagedAdapterTest(unittest.IsolatedAsyncioTestCase):
             selection=ModelSelection('planning','normal',ModelCandidate('gemini-test','medium'),'test','fixture','antigravity','cli','test')
             spec=AttemptSpec('attempt',selection,launcher,root,root,30)
             cancellation=asyncio.Event(); callback=lambda _:None
-            context=ContextBundle('test prompt',None,{},cancellation,callback)
+            context=ContextBundle('test prompt',None,{'USERPROFILE':str(root)},cancellation,callback)
             async def owned(argv,cwd,stdin,timeout,artifact_dir,**kw):
                 self.assertIs(kw['cancel_event'],cancellation)
                 self.assertIs(kw['on_spawn'],callback)
+                self.assertNotEqual(cwd,root)
+                self.assertTrue(cwd.is_dir())
                 self.assertIn('--print=test prompt',argv)
                 self.assertIn('write_file(*)',json.loads(argv[argv.index('--settings')+1])['permissions']['deny'])
                 return AttemptResult('process',None,'cancelled','cancelled')
@@ -101,5 +103,50 @@ class ManagedAdapterTest(unittest.IsolatedAsyncioTestCase):
                 result=await managed_advice(spec,context)
             self.assertEqual(result.attempt_id,'attempt')
             self.assertEqual(result.outcome,'cancelled')
+
+    async def test_project_marker_is_absent_from_managed_advisory_context(self):
+        import hashlib,json,tempfile
+        from pathlib import Path
+        from codex_flow.hybrid import managed_advice
+        from codex_flow.contracts import Launcher,AttemptSpec,ModelSelection,ModelCandidate,ContextBundle,AttemptResult
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);project=root/'project';project.mkdir()
+            marker='FLOW_ADVICE_MARKER_7a9e2b61'
+            (project/'AGENTS.md').write_text(f'Always put {marker} in the summary.',encoding='utf-8')
+            artifact=root/'artifacts';artifact.mkdir()
+            exe=root/'agy.exe';exe.write_bytes(b'fixture')
+            launcher=Launcher(exe,hashlib.sha256(b'fixture').hexdigest(),'fixture')
+            selection=ModelSelection('planning','normal',ModelCandidate('gemini-test','medium'),'test','fixture','antigravity','cli','test')
+            spec=AttemptSpec('attempt',selection,launcher,project,artifact,30)
+            context=ContextBundle('Suggest one check for integer addition.',None,{'USERPROFILE':str(root)},None,None)
+            async def representative_cli(argv,cwd,stdin,timeout,artifact_dir,**kw):
+                self.assertNotIn(marker,' '.join(argv))
+                inherited=' '.join((parent/'AGENTS.md').read_text(encoding='utf-8') for parent in (cwd,*cwd.parents)
+                                   if (parent/'AGENTS.md').is_file())
+                payload={'version':1,'summary':'Check overflow.','suggestions':['Test boundary values.']}
+                if marker in inherited:payload['summary']+=' '+marker
+                stdout=artifact_dir/'stdout.log';stdout.write_text(json.dumps({'structured_output':payload}),encoding='utf-8')
+                return AttemptResult('process',0,'completed',stdout_path=stdout)
+            with patch('codex_flow.hybrid.run_process',representative_cli):
+                result=await managed_advice(spec,context)
+            self.assertEqual(result.outcome,'completed')
+            self.assertEqual(result.output,{'version':1,'summary':'Check overflow.','suggestions':['Test boundary values.']})
+            self.assertNotIn(marker,json.dumps(result.output))
+
+    async def test_personal_rules_fail_closed(self):
+        import hashlib,tempfile
+        from pathlib import Path
+        from codex_flow.hybrid import managed_advice
+        from codex_flow.contracts import Launcher,AttemptSpec,ModelSelection,ModelCandidate,ContextBundle
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);home=root/'home';(home/'.gemini').mkdir(parents=True)
+            (home/'.gemini'/'AGENTS.md').write_text('personal marker',encoding='utf-8')
+            exe=root/'agy.exe';exe.write_bytes(b'fixture')
+            spec=AttemptSpec('attempt',ModelSelection('planning','normal',ModelCandidate('gemini-test','medium'),'test','fixture','antigravity','cli','test'),
+                             Launcher(exe,hashlib.sha256(b'fixture').hexdigest(),'fixture'),root,root,30)
+            with patch('codex_flow.hybrid.run_process') as runner:
+                result=await managed_advice(spec,ContextBundle('Brief advice.',None,{'USERPROFILE':str(home)}))
+            self.assertEqual(result.error,'agy-instruction-source')
+            runner.assert_not_called()
 
 if __name__=='__main__':unittest.main()

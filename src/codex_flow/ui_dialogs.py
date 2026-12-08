@@ -556,7 +556,7 @@ class ModelDialog(Dialog):
             with Vertical(id='model-header'):
                 with Horizontal(id='model-header-row'):
                     yield Static('Model settings', classes='dialog-title')
-                    yield Static('New work · Session', id='model-scope')
+                    yield Static('New work', id='model-scope')
                 yield Static('Select a workflow stage on the left. Drafts persist as you switch.', id='model-intro')
             if self.hybrid is not None:
                 with Vertical(id='gemini-settings'):
@@ -600,10 +600,11 @@ class ModelDialog(Dialog):
             with Horizontal(id='model-footer'):
                 with Vertical(id='model-summary'):
                     yield Static('No pending changes', id='model-pending', markup=False)
-                    yield Static('New work only · this project · this session', classes='dialog-note')
+                    yield Static('Apply temporarily, or save defaults for future sessions and projects.', classes='dialog-note')
                 with Horizontal(classes='dialog-buttons'):
                     yield Button('Cancel', id='back')
-                    yield Button('Apply all', id='apply-model', variant='success')
+                    yield Button('Apply for session', id='apply-model')
+                    yield Button('Save as default', id='save-model-default', variant='success')
 
     def on_mount(self):
         self.set_class(self.size.height < 30 or self.size.width < 80, 'compact-model')
@@ -778,6 +779,15 @@ class ModelDialog(Dialog):
             return
         self._stash_current()
         changes = self._changes()
+        save_default = event.button.id == 'save-model-default'
+        if save_default:
+            changes = [dict(role=role, tier=tier, model=model, effort=effort)
+                       for (role, tier), (model, effort) in self.drafts.items() if model or effort]
+            for change in changes:
+                key = change['role'], change['tier']
+                if change['role'] != 'conversation' and self.drafts[key] == self.original[key]:
+                    change['pool'] = [dict(model=item.model, effort=item.effort)
+                                      for item in getattr(self.roles[change['role']], change['tier'])]
         for change in changes:
             model, effort = change['model'], change['effort']
             try:
@@ -797,7 +807,10 @@ class ModelDialog(Dialog):
                 self.query_one('#model-error', Static).scroll_visible()
                 return
         hybrid = self._hybrid_change()
+        if save_default and self.hybrid is not None:
+            hybrid = {**self.hybrid, **(hybrid or {})}
         result = dict(action='model', repo=self.repo, changes=changes)
+        if save_default: result['save_default'] = True
         if hybrid is not None: result['hybrid'] = hybrid
         self.dismiss(result if changes or hybrid is not None else None)
 
