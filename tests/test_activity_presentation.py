@@ -167,6 +167,155 @@ class ActivityPresentationTest(unittest.TestCase):
         self.assertIn('implementation:task-docs', state.cards)
         self.assertNotIn('implementation:overview', state.cards)
 
+    def test_plan_summary_includes_dependencies_risk_and_criteria_cleanly(self):
+        state = LiveState()
+        state.consume({
+            'type': 'run',
+            'run': SimpleNamespace(
+                run_id='run-99',
+                version=1,
+                events=({
+                    'type': 'plan_ready',
+                    'approval_hash': 'secret-approval-hash-xyz',
+                    'plan': {
+                        'requirements': [
+                            {'id': 'req-1', 'description': 'Harden session validation\x1b[31m'},
+                        ],
+                        'criteria': [
+                            {
+                                'id': 'crit-auto',
+                                'requirement_id': 'req-1',
+                                'description': 'Unit suite verifies token expiry',
+                                'manual': False,
+                            },
+                            {
+                                'id': 'crit-manual',
+                                'requirement_id': 'req-1',
+                                'description': 'Confirm prompt wording in terminal\x07',
+                                'manual': True,
+                            },
+                        ],
+                        'tasks': [
+                            {
+                                'id': 'task-1',
+                                'description': 'Update auth middleware',
+                                'write_scopes': ['src/auth.py'],
+                                'dependencies': ['task-0'],
+                                'check_ids': ['unit', 'lint'],
+                                'risk': 'high',
+                            },
+                            {
+                                'id': 'task-2',
+                                'description': 'Adjust docs',
+                                'write_scopes': [],
+                                'dependencies': [],
+                                'check_ids': [],
+                                'risk': 'low',
+                            },
+                        ],
+                        'checks': [
+                            {'id': 'unit', 'argv': ['python', '-m', 'unittest']},
+                            {'id': 'lint', 'argv': ['ruff', 'check']},
+                        ],
+                    },
+                },),
+            ),
+        })
+
+        summary = state.plan_summary()
+        self.assertIn('  - [auto] Unit suite verifies token expiry', summary)
+        self.assertIn('  - [manual] Confirm prompt wording in terminal', summary)
+        self.assertIn('[high risk]', summary)
+        self.assertNotIn('[low risk]', summary)
+        self.assertIn('  Allowed write scopes: src/auth.py', summary)
+        self.assertIn('  Allowed write scopes: none', summary)
+        self.assertIn('  Depends on: task-0', summary)
+        self.assertIn('  Checks: unit, lint', summary)
+        self.assertNotIn('secret-approval-hash-xyz', summary)
+        self.assertNotIn('"write_scopes"', summary)
+        self.assertNotIn('"requirements"', summary)
+        self.assertNotIn('"dependencies"', summary)
+        self.assertNotIn('\x1b', summary)
+        self.assertNotIn('\x07', summary)
+
+    def test_run_outcome_summary_helpers_for_completed_and_attention(self):
+        from codex_flow.live import format_attention_summary, format_completed_summary
+
+        completed_run = SimpleNamespace(
+            run_id='run-done',
+            version=5,
+            model_calls=4,
+            repair_calls=1,
+            events=(
+                {
+                    'type': 'plan_ready',
+                    'approval_hash': 'hash-1',
+                    'plan': {
+                        'tasks': [{'id': 't1'}, {'id': 't2'}],
+                        'checks': [{'id': 'unit'}, {'id': 'lint'}],
+                    },
+                },
+                {'type': 'task_integrated', 'task_id': 't1'},
+                {'type': 'task_integrated', 'task_id': 't2'},
+                {
+                    'type': 'checks_recorded',
+                    'evidence': [
+                        {'check_id': 'unit', 'status': 'passed'},
+                        {'check_id': 'lint', 'status': 'passed'},
+                    ],
+                },
+            ),
+        )
+        completed_text = format_completed_summary(completed_run, 'abcdef1234567890extra')
+        self.assertIn('2/2', completed_text)
+        self.assertIn('4', completed_text)
+        self.assertIn('1', completed_text)
+        self.assertIn('abcdef123456', completed_text)
+        self.assertNotIn('abcdef1234567890extra', completed_text)
+        self.assertIn('View changes', completed_text)
+        self.assertIn('View report', completed_text)
+        self.assertIn('not been applied to your source checkout', completed_text)
+
+        attention_run = SimpleNamespace(
+            run_id='run-fail',
+            version=4,
+            model_calls=2,
+            repair_calls=1,
+            events=(
+                {
+                    'type': 'checks_recorded',
+                    'evidence': [
+                        {'check_id': 'unit', 'status': 'passed'},
+                        {'check_id': 'e2e', 'status': 'failed'},
+                    ],
+                },
+                {
+                    'type': 'review_recorded',
+                    'findings': [
+                        {'id': 'low-note', 'severity': 'low', 'reason': 'minor style'},
+                        {'id': 'sec-issue', 'severity': 'high', 'reason': 'Leaked token=supersecret\x1b[31m'},
+                    ],
+                },
+                {
+                    'type': 'needs_attention',
+                    'reason': 'criteria-not-verified',
+                    'category': 'CheckFailure',
+                    'detail': 'e2e failed with Authorization: Bearer topsecret\x07',
+                },
+            ),
+        )
+        attention_text = format_attention_summary(attention_run, 'Work stopped\x1b[31m.')
+        self.assertIn('Work stopped', attention_text)
+        self.assertIn('criteria-not-verified', attention_text)
+        self.assertIn('CheckFailure', attention_text)
+        self.assertIn('e2e', attention_text)
+        self.assertIn('sec-issue', attention_text)
+        self.assertNotIn('low-note', attention_text)
+        self.assertNotIn('supersecret', attention_text)
+        self.assertNotIn('topsecret', attention_text)
+        self.assertNotIn('\x1b', attention_text)
+        self.assertNotIn('\x07', attention_text)
+
 
 if __name__ == '__main__':
     unittest.main()

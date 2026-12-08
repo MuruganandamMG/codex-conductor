@@ -13,6 +13,7 @@ from . import __version__
 from .capabilities import probe_environment
 from .config import load_config
 from .contracts import canonical_data, parse_plan
+from .live import safe_text
 from .recovery import latest_event, run_state
 from .report import redact
 
@@ -37,7 +38,9 @@ def _parser():
         child.add_argument("--repo", type=Path, default=Path.cwd())
         if command in ("config", "start", "run"):
             child.add_argument("--project-config", type=Path)
-        if command == "doctor": child.add_argument("--live", action="store_true")
+        if command == "doctor":
+            child.add_argument("--live", action="store_true")
+            child.add_argument("--text", action="store_true")
         if command == "start":
             child.add_argument("--request-file", type=Path, required=True)
             child.add_argument("--plan-file", type=Path, help="validated plan JSON instead of invoking a planner")
@@ -60,7 +63,9 @@ def _parser():
         if command == "restore":
             child.add_argument("--task", required=True)
             child.add_argument("--checkpoint", required=True)
-        if command == "report": child.add_argument("--destination", type=Path)
+        if command == "report":
+            child.add_argument("--destination", type=Path)
+            child.add_argument("--text", action="store_true")
         if command == "diff": child.add_argument("--destination", type=Path)
     return parser
 
@@ -76,6 +81,96 @@ def _read(path, label):
 
 
 def _print(value): print(json.dumps(redact(canonical_data(value)), indent=2, sort_keys=True))
+
+
+def _format_status_text(summary):
+    """Format a run status summary as readable human text."""
+    data = redact(canonical_data(summary))
+    lines = [f"Run {safe_text(data.get('run_id', ''))} (v{data.get('version', 0)})",
+             f"State: {safe_text(data.get('state', ''))}"]
+    if data.get("approval_hash"):
+        lines.append(f"Approval hash: {safe_text(data['approval_hash'])}")
+    lines.append(f"Model calls: {data.get('model_calls', 0)} (repairs: {data.get('repair_calls', 0)})")
+    for key, label in (("reason", "Reason"), ("category", "Category"), ("detail", "Detail")):
+        if data.get(key):
+            lines.append(f"{label}: {safe_text(data[key])}")
+    plan = data.get("plan")
+    if isinstance(plan, dict):
+        reqs = len(plan.get("requirements") or ())
+        tasks = len(plan.get("tasks") or ())
+        checks = len(plan.get("checks") or ())
+        lines.append(f"Plan: {reqs} requirement(s), {tasks} task(s), {checks} check(s)")
+    return safe_text("\n".join(lines))
+
+
+def _format_doctor_text(report):
+    """Format environment capability probe output as readable human text."""
+    data = redact(canonical_data(report))
+    if not isinstance(data, dict):
+        data = {}
+    lines = [f"CLI: {safe_text(data.get('cli_version') or 'unknown')}"]
+    if data.get("provider") or data.get("auth_mode"):
+        lines.append(
+            f"Provider: {safe_text(data.get('provider') or 'unknown')} "
+            f"(auth: {safe_text(data.get('auth_mode') or 'unknown')})"
+        )
+    if data.get("failure"):
+        lines.append(f"Failure: {safe_text(data['failure'])}")
+    if data.get("discovery") is not None:
+        lines.append(f"Discovery: {safe_text(data['discovery'])}")
+    candidates = data.get("candidates") or ()
+    if candidates:
+        lines.append("Candidates:")
+        for item in candidates:
+            if isinstance(item, dict):
+                lines.append(f"  - {safe_text(item.get('model', ''))} ({safe_text(item.get('effort', ''))}): {safe_text(item.get('status', ''))}")
+    disabled_features = [safe_text(item) for item in (data.get("disabled_features") or ()) if str(item).strip()]
+    lines.append("Disabled features: " + (", ".join(disabled_features) if disabled_features else "none"))
+    disabled_mcp = [safe_text(item) for item in (data.get("disabled_mcp_servers") or ()) if str(item).strip()]
+    lines.append("Disabled MCP: " + (", ".join(disabled_mcp) if disabled_mcp else "none"))
+    return safe_text("\n".join(lines))
+
+
+def _format_report_text(report_payload, destination):
+    """Format a run verification report payload as readable human text."""
+    data = redact(canonical_data(report_payload))
+    if not isinstance(data, dict):
+        data = {}
+    lines = [f"Run {safe_text(data.get('run_id', ''))}",
+             f"State: {safe_text(data.get('state', ''))}",
+             f"Report: {safe_text(str(destination))}"]
+    candidate = data.get("candidate_fingerprint")
+    if candidate:
+        lines.append(f"Candidate: {safe_text(str(candidate)[:12])}")
+    requirements = data.get("requirements") or ()
+    verified_reqs = 0
+    unverified_reqs = 0
+    req_lines = []
+    for req in requirements:
+        if not isinstance(req, dict):
+            continue
+        criteria = req.get("criteria") or ()
+        statuses = [c.get("status", "unverified") for c in criteria if isinstance(c, dict)]
+        is_verified = bool(statuses) and all(s in ("verified", "human-accepted") for s in statuses)
+        if is_verified:
+            verified_reqs += 1
+        else:
+            unverified_reqs += 1
+        req_lines.append(
+            f"  - {safe_text(req.get('id', ''))}: {safe_text(req.get('description', ''))} "
+            f"[{'verified' if is_verified else 'unverified'}]"
+        )
+        for criterion in criteria:
+            if isinstance(criterion, dict):
+                req_lines.append(f"      * {safe_text(criterion.get('id', ''))}: {safe_text(criterion.get('status', 'unverified'))}")
+    lines.append(f"Requirements: {verified_reqs} verified, {unverified_reqs} unverified")
+    lines.extend(req_lines)
+    usage = data.get("usage") or {}
+    lines.append(f"Usage: {usage.get('model_calls', 0)} model calls, {usage.get('repair_calls', 0)} repair calls")
+    issues = data.get("issues") or ()
+    if issues:
+        lines.append(f"Issues: {len(issues)}")
+    return safe_text("\n".join(lines))
 
 
 def _summary(run):
@@ -189,7 +284,10 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
             if args.command == "doctor":
                 if args.live: print("Live checks consume account usage; bounded disposable probes requested.")
                 report = probe_environment(args.repo, config, live=args.live)
-                _print(report)
+                if args.text:
+                    print(_format_doctor_text(report))
+                else:
+                    _print(report)
                 return 3 if getattr(report, "failure", None) else 0
         from . import controller
         from .workspace import WorkspaceManager
@@ -240,7 +338,11 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
             return _exit(run)
         run = storage.read_run(args.run_id)
         if args.command == "status":
-            _print(_summary(run))
+            summary = _summary(run)
+            if args.json:
+                _print(summary)
+            else:
+                print(_format_status_text(summary))
             return 0
         if args.command in ("pause", "cancel"):
             request_id = controller.submit_control(args.run_id, args.command, store=storage)
@@ -287,10 +389,13 @@ def main(argv: Sequence[str] | None = None, *, store=None, runtime_root=None, wo
             _print({"run_id": args.run_id, "patch": str(destination), "candidate_fingerprint": manager.fingerprint(workspace)})
             return 0
         elif args.command == "report":
-            from .report import render_report
+            from .report import render_report, report_data
             destination = args.destination or manager._run(args.run_id) / ("report-" + uuid4().hex + ".json")
             render_report(args.run_id, destination, store=storage, workspace_manager=manager)
-            _print({"run_id": args.run_id, "report": str(destination)})
+            if args.text:
+                print(_format_report_text(report_data(args.run_id, store=storage, workspace_manager=manager), destination))
+            else:
+                _print({"run_id": args.run_id, "report": str(destination)})
             return 0
         _print(_summary(run))
         return _exit(run) if args.command in ("resume", "revise") else 0

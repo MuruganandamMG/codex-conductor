@@ -227,5 +227,56 @@ class CliTest(unittest.TestCase):
             self.assertEqual(probe.call_args.kwargs["live"], False)
             self.assertEqual(self.call(["config", "--repo", str(self.repo)])[0], 0)
 
+    def test_status_human_text_vs_json_and_doctor_report_text(self):
+        from codex_flow.contracts import CapabilityReport
+        run, approval = self.start()
+
+        code, text_output = self.call(["status", run])
+        self.assertEqual(code, 0, text_output)
+        self.assertFalse(text_output.lstrip().startswith("{"))
+        self.assertIn("Run", text_output)
+        self.assertIn(run, text_output)
+        self.assertIn("State:", text_output)
+        self.assertIn("Model calls:", text_output)
+
+        code, json_output = self.call(["status", run, "--json"])
+        self.assertEqual(code, 0, json_output)
+        parsed_status = json.loads(json_output)
+        self.assertEqual(parsed_status["run_id"], run)
+
+        report_obj = CapabilityReport(
+            cli_version="0.172.0",
+            provider="openai",
+            auth_mode="chatgpt",
+            disabled_features=("hooks", "apps"),
+            disabled_mcp_servers=("github",),
+        )
+        with patch("codex_flow.cli.load_config", return_value=self.config), patch("codex_flow.cli.probe_environment", return_value=report_obj):
+            code, doc_text = self.call(["doctor", "--repo", str(self.repo), "--text"])
+            self.assertEqual(code, 0, doc_text)
+            self.assertFalse(doc_text.lstrip().startswith("{"))
+            self.assertIn("CLI:", doc_text)
+            self.assertIn("0.172.0", doc_text)
+            self.assertIn("Disabled features:", doc_text)
+            self.assertIn("hooks", doc_text)
+            self.assertIn("Disabled MCP:", doc_text)
+            self.assertIn("github", doc_text)
+
+            code, doc_json = self.call(["doctor", "--repo", str(self.repo)])
+            self.assertEqual(code, 0, doc_json)
+            parsed_doc = json.loads(doc_json)
+            self.assertEqual(parsed_doc["cli_version"], "0.172.0")
+
+        dest = self.tmp / "human-report.json"
+        code, report_text = self.call(["report", run, "--destination", str(dest), "--text"])
+        self.assertEqual(code, 0, report_text)
+        self.assertTrue(dest.is_file())
+        written = json.loads(dest.read_text(encoding="utf-8"))
+        self.assertEqual(written["run_id"], run)
+        self.assertFalse(report_text.lstrip().startswith("{"))
+        self.assertIn("State:", report_text)
+        self.assertIn("unverified", report_text.lower())
+        self.assertIn("Usage:", report_text)
+
 
 if __name__ == "__main__": unittest.main()

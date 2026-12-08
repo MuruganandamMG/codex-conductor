@@ -209,11 +209,21 @@ class LiveState:
             'Requirements',
         ]
         requirements = self.plan.get('requirements') or []
+        criteria = [c for c in (self.plan.get('criteria') or []) if isinstance(c, dict)]
         if requirements:
             for item in requirements:
+                req_id = item.get('id') if isinstance(item, dict) else None
                 desc = safe_text(item.get('description', '') if isinstance(item, dict) else item).strip()
                 if desc:
                     lines.append(f'• {desc}')
+                if req_id is not None and criteria:
+                    for criterion in criteria:
+                        if criterion.get('requirement_id') != req_id:
+                            continue
+                        cdesc = safe_text(criterion.get('description', '')).strip()
+                        if cdesc:
+                            kind = 'manual' if criterion.get('manual') else 'auto'
+                            lines.append(f'  - [{kind}] {cdesc}')
         else:
             lines.append('• None listed.')
 
@@ -227,9 +237,18 @@ class LiveState:
                 task_id = safe_text(task.get('id', '')).strip()
                 desc = safe_text(task.get('description', '')).strip()
                 heading = f'{task_id}: {desc}' if task_id and desc else (desc or task_id or 'Task')
+                risk = safe_text(task.get('risk', '')).strip().lower()
+                if risk in ('medium', 'high'):
+                    heading = f'{heading} [{risk} risk]'
                 lines.append(f'• {heading}')
                 scopes = [safe_text(scope).strip() for scope in (task.get('write_scopes') or ()) if str(scope).strip()]
                 lines.append('  Allowed write scopes: ' + (', '.join(scopes) if scopes else 'none'))
+                deps = [safe_text(dep).strip() for dep in (task.get('dependencies') or ()) if str(dep).strip()]
+                if deps:
+                    lines.append('  Depends on: ' + ', '.join(deps))
+                check_ids = [safe_text(cid).strip() for cid in (task.get('check_ids') or ()) if str(cid).strip()]
+                if check_ids:
+                    lines.append('  Checks: ' + ', '.join(check_ids))
         else:
             lines.append('• None listed.')
 
@@ -251,3 +270,109 @@ class LiveState:
 
     def plan_text(self):
         return safe_text(json.dumps(self.plan, indent=2, ensure_ascii=False)) if self.plan else 'No plan yet.'
+
+
+def format_completed_summary(run, candidate: str | None) -> str:
+    """Summarize completed tasks, check outcomes, model usage, and next steps."""
+    from .report import redact
+    lines = ['The proposed changes are ready.']
+    summary_parts = []
+    if run is not None:
+        events = getattr(run, 'events', ()) or ()
+        plan_event = next((e for e in reversed(events) if e.get('type') == 'plan_ready'), None)
+        planned_tasks = len((plan_event.get('plan') or {}).get('tasks') or ()) if plan_event else 0
+        integrated_ids = {e.get('task_id') for e in events if e.get('type') == 'task_integrated' and e.get('task_id')}
+        integrated_count = len(integrated_ids) or sum(1 for e in events if e.get('type') == 'task_integrated')
+        if planned_tasks:
+            summary_parts.append(f'Tasks integrated: {integrated_count}/{planned_tasks}')
+        elif integrated_count:
+            summary_parts.append(f'Tasks integrated: {integrated_count}')
+
+        latest_checks = {}
+        extra_checks = []
+        for event in events:
+            if event.get('type') == 'checks_recorded':
+                evidence = event.get('evidence') or ()
+                if not isinstance(evidence, (list, tuple)):
+                    evidence = (evidence,)
+                for item in evidence:
+                    if not isinstance(item, dict):
+                        continue
+                    cid = item.get('check_id') or item.get('id')
+                    if cid:
+                        latest_checks[cid] = item
+                    else:
+                        extra_checks.append(item)
+        all_checks = [*latest_checks.values(), *extra_checks]
+        if all_checks:
+            passed = sum(1 for item in all_checks if item.get('status') == 'passed')
+            summary_parts.append(f'Checks passed: {passed}/{len(all_checks)}')
+
+        model_calls = getattr(run, 'model_calls', None)
+        repair_calls = getattr(run, 'repair_calls', None)
+        if model_calls is not None or repair_calls is not None:
+            summary_parts.append(f'Model calls: {model_calls or 0} (repairs: {repair_calls or 0})')
+
+    if candidate:
+        short_candidate = safe_text(redact(str(candidate))).strip()[:12]
+        if short_candidate:
+            summary_parts.append(f'Candidate: {short_candidate}')
+
+    if summary_parts:
+        lines.append('')
+        lines.extend(summary_parts)
+    lines.extend([
+        '',
+        'Choose View changes to inspect the patch, or View report for the verification evidence.',
+        '',
+        'These changes have not been applied to your source checkout.',
+    ])
+    return safe_text(redact('\n'.join(lines)))
+
+
+def format_attention_summary(run, base_message: str) -> str:
+    """Summarize attention reason, failed checks, and non-low review findings."""
+    from .report import redact
+    base = safe_text(redact(base_message or 'Work stopped and needs your attention.')).strip()
+    lines = [base] if base else ['Work stopped and needs your attention.']
+    if run is None:
+        return '\n'.join(lines)
+
+    events = getattr(run, 'events', ()) or ()
+    failure = next((e for e in reversed(events) if e.get('type') in ('needs_attention', 'failed')), None)
+    if failure:
+        details = []
+        for key, label in (('reason', 'Reason'), ('category', 'Category'), ('detail', 'Detail')):
+            val = failure.get(key)
+            if val is not None and str(val).strip():
+                details.append(f'{label}: {safe_text(redact(str(val))).strip()}')
+        if details:
+            lines.append('')
+            lines.extend(details)
+
+    latest_checks = next((e for e in reversed(events) if e.get('type') == 'checks_recorded'), None)
+    if latest_checks:
+        evidence = latest_checks.get('evidence') or ()
+        if not isinstance(evidence, (list, tuple)):
+            evidence = (evidence,)
+        failed_checks = [item for item in evidence if isinstance(item, dict) and item.get('status') != 'passed']
+        if failed_checks:
+            lines.extend(['', 'Failed checks:'])
+            for item in failed_checks:
+                cid = safe_text(redact(str(item.get('check_id') or item.get('id') or 'check'))).strip()
+                status = safe_text(redact(str(item.get('status') or 'unknown'))).strip()
+                lines.append(f'• {cid}: {status}')
+
+    latest_review = next((e for e in reversed(events) if e.get('type') == 'review_recorded'), None)
+    if latest_review:
+        findings = latest_review.get('findings') or ()
+        non_low = [f for f in findings if isinstance(f, dict) and str(f.get('severity', '')).strip().lower() != 'low']
+        if non_low:
+            lines.extend(['', 'Review findings:'])
+            for finding in non_low:
+                sev = safe_text(redact(str(finding.get('severity') or 'unknown'))).strip()
+                fid = safe_text(redact(str(finding.get('id') or 'finding'))).strip()
+                freason = safe_text(redact(str(finding.get('reason') or finding.get('summary') or finding.get('description') or ''))).strip()
+                lines.append(f'• [{sev}] {fid}: {freason}' if freason else f'• [{sev}] {fid}')
+
+    return safe_text(redact('\n'.join(lines)))

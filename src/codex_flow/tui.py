@@ -11,7 +11,7 @@ from textual.containers import Vertical, Horizontal, VerticalScroll, HorizontalS
 from textual.widgets import Input, TextArea, RichLog, Static, Button
 
 from .backend import HELP
-from .live import LiveState, safe_text, TITLES
+from .live import LiveState, format_attention_summary, format_completed_summary, safe_text, TITLES
 from .ui_theme import PAPER_THEME
 
 
@@ -720,13 +720,17 @@ class FlowApp(App):
                     self.document = {'title':'Plan approval','text':self.live.plan_summary(),
                                      'technical_text': self.live.plan_text()}
                 elif state in ('needs_attention','failed'):
-                    events = [e for e in self.live.run.events if e.get('type') in ('needs_attention','review_recorded','checks_recorded','attempt_finished')][-6:]
-                    self.document = {'title':'What needs attention','text':message,
+                    events = [e for e in (self.live.run.events if self.live.run is not None else ()) if e.get('type') in ('needs_attention','review_recorded','checks_recorded','attempt_finished')][-6:]
+                    self.document = {'title':'What needs attention',
+                                     'text':format_attention_summary(self.live.run, message),
                                      'technical_text':json.dumps(events,indent=2,ensure_ascii=False)}
                     self._details_document = self.document
                 else:
+                    text = (format_completed_summary(self.live.run, self.live.candidate)
+                            if self.live.run is not None
+                            else 'The proposed changes are ready.\n\nChoose View changes to inspect the patch, or View report for the verification evidence.\n\nThese changes have not been applied to your source checkout.')
                     self.document = {'title':'Ready for review',
-                                     'text':'The proposed changes are ready.\n\nChoose View changes to inspect the patch, or View report for the verification evidence.\n\nThese changes have not been applied to your source checkout.',
+                                     'text':text,
                                      'technical_text':f'Candidate fingerprint: {self.live.candidate}'}
                 self._run_notice_document = self.document
                 self._inspector_revision = None
