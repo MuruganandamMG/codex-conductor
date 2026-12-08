@@ -2,9 +2,9 @@
 
 # Codex Conductor
 
-### Plan, approve, and follow AI-assisted code changes from one terminal.
+### Plan, approve, and ship AI-assisted code changes from one terminal.
 
-Codex Conductor is a Windows-first orchestration terminal for the Codex CLI. The project is **Codex Conductor**; its installable package and command are **`codex-flow`**.
+**Codex Conductor** (`codex-flow` / `flow`) is a Windows-first orchestration terminal for the Codex CLI. Review the exact plan before any file is touched, run managed workers in isolated Git worktrees, verify with real checks, and inspect a clean candidate patch before merging.
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Technology](#technology) · [Documentation](#documentation) · [Report an issue](https://github.com/MuruganandamMG/codex-conductor/issues)
 
@@ -57,7 +57,7 @@ These badges show the project’s runtime and tools. The stack is also available
 - Windows and a local fixed volume with persistent Windows ACL support.
 - Python 3.12 or newer, Git, and Windows Terminal (recommended).
 - Codex CLI **0.172.0** with an active CLI-managed ChatGPT sign-in. This is the version verified by this checkout; run `flow doctor` after changing your Codex CLI installation.
-- Optional: the `agy` CLI for Gemini planning and review advice. Advice is off by default; use `/hybrid on` for new runs.
+- The `agy` CLI for the default Gemini advisory calls. Use `/hybrid off` to run without Gemini advice.
 
 Codex planning and execution use the existing CLI-managed ChatGPT account. Optional Gemini advice uses your installed `agy` CLI and its account configuration. Both can use account capacity.
 
@@ -91,19 +91,50 @@ Both `flow` and `codex-flow` commands are installed. For standalone commands, up
 - Repair has defined limits; failures do not silently expand its budget or file scope.
 - Gemini suggestions are advisory context only. They cannot approve plans, edit files, or replace Codex execution and checks.
 
-## Optional Gemini advice
+## Model defaults
 
-With the `agy` CLI installed, use `/hybrid on` to add Gemini planning and review suggestions to new runs for the current project session. Use `/hybrid off` to turn them off. There is no separate agy button or terminal.
+Flow ships with these defaults for both routing tiers. All use medium effort; models still require verified availability before worker execution.
 
-To enable it by default for this user account, add this to `~/.codex-flow/config.toml`:
+| Stage | Default model |
+|---|---|
+| Inline Q&A | Sol 6 |
+| Exploration | Terra 6.1; Luna 6 fallback |
+| Planning | Astra 6.2 |
+| Execution | Sol 6.2 |
+| Debug / repair | Luna 6, with Gemini Hydrogen advice |
+| Review | Luna 6; Terra 6.1 fallback |
+
+Open **Models** or `/model`. **Apply for session** changes new work in the current project temporarily. **Save as default** saves the displayed settings for future sessions and projects in `~/.codex-flow/config.toml`. Existing project configuration and session choices take precedence. Saving does not change approved runs. Fallback pools use verified availability; they do not classify simple tasks automatically.
+
+Save inline Q&A defaults separately from worker models in `~/.codex-flow/config.toml`:
+
+```toml
+[conversation]
+model = "gpt-6-sol"
+effort = "medium"
+```
+
+Project `.codex-flow.toml` settings override user defaults; session choices override project settings. Without a conversation setting, Q&A uses Sol 6 medium.
+
+## Gemini advice
+
+Gemini Hydrogen medium advice is enabled by default for planning, execution, repair, and review. Use `/hybrid off` to turn it off for new runs in the current project session, or `/hybrid on` to turn it back on. There is no separate agy button or terminal.
+
+To disable it by default for this user account, add this to `~/.codex-flow/config.toml`:
 
 ```toml
 [policy]
-gemini_assistance = true
+gemini_assistance = false
 gemini_model = "gemini-4-hydrogen-medium"
 ```
 
 Gemini runs at medium effort and receives bounded request, task, and check context with session tool permissions denied. Its calls share the run budget, Activity history, cancellation, and process ownership. Gemini failures require attention. Codex implements the work, performs independent review, and the controller executes approved checks. Gemini advice never counts as approval or check evidence.
+
+**How hybrid consultation works:**
+- Before each managed GPT implementation or repair attempt (including individual task workers and final integration repair), Flow consults Hydrogen with bounded task, acceptance, context, and failure-feedback excerpts.
+- GPT retains file-writing responsibility; the two CLIs do not edit the same task concurrently.
+- Each consultation shares the existing call budget, cancellation, process ownership, and Activity history. Native checks and independent review remain required.
+- This is a two-model collaboration workflow, not a trained mixture-of-experts model or unrestricted nested CLI agents. It adds one bounded consultation per worker attempt; no claim of measured token savings or guaranteed output quality is made.
 
 ## Documentation
 
@@ -125,13 +156,3 @@ Codex CLI handles managed execution and checks. Gemini via `agy` provides adviso
 ## License
 
 Codex Conductor is released under the [MIT License](LICENSE).
-
-Hybrid execution also consults Hydrogen before each managed GPT implementation
-or repair attempt, including individual task workers and final integration repair.
-Hydrogen receives bounded task, acceptance, context and failure-feedback excerpts;
-GPT retains file-writing responsibility. The two CLIs do not edit the same task
-concurrently. Each consultation shares the existing call budget, cancellation,
-process ownership and Activity history. Native checks and independent review remain
-required. This is a two-model collaboration workflow, not a trained mixture-of-experts
-model or unrestricted nested CLI agents. It adds one bounded consultation per worker
-attempt; no claim of measured token savings or guaranteed output quality is made.
