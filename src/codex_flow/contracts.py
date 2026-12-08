@@ -99,6 +99,8 @@ class CapabilityReport:
     config_revision_hash: str | None = None
     launcher: "Launcher | None" = None
     catalog_pairs: tuple[tuple[str, str], ...] = ()
+    disabled_features: tuple[str, ...] = ()
+    disabled_mcp_servers: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         pairs = {(candidate.model, candidate.effort) for candidate in self.candidates}

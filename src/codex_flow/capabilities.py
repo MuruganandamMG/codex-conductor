@@ -1,5 +1,6 @@
 """Installed CLI metadata and bounded, no-turn read-only protocol queries."""
 import asyncio
+from collections.abc import Mapping
 from dataclasses import replace
 import hashlib
 import io
@@ -22,6 +23,7 @@ _BASE_ENV = {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAP
 _ROUTE_ENV = {"OPENAI_BASE_URL", "OPENAI_API_BASE", "CODEX_PROFILE", "CODEX_MODEL_PROVIDER",
               "CHATGPT_BASE_URL", "CODEX_EXEC_SERVER_URL", "CODEX_CONFIG_PROFILE", "CODEX_CONFIG_PROFILE_V2"}
 _ROUTE_FIELDS = {"profile", "chatgpt_base_url", "openai_base_url", "forced_login_method", "forced_chatgpt_workspace_id"}
+_ISOLATED_FEATURES = ("hooks", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "computer_use")
 
 
 class Unavailable(ValueError):
@@ -174,7 +176,7 @@ def worker_controls(servers, *, allow_shell_tool=False):
     flags = []
     if allow_shell_tool:
         flags.extend(("--enable", "shell_tool"))
-    disabled = ["hooks", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "computer_use"]
+    disabled = list(_ISOLATED_FEATURES)
     if not allow_shell_tool:
         disabled.append("shell_tool")
     for feature in disabled:
@@ -190,6 +192,15 @@ def worker_controls(servers, *, allow_shell_tool=False):
         entries = ",".join(json.dumps(name, ensure_ascii=False) + "={enabled=false}" for name in sorted(servers))
         flags.extend(("-c", "mcp_servers={" + entries + "}"))
     return flags
+
+
+def isolated_controls_summary(cwd: Path, env: Mapping[str, str], *, servers: set[str] | None = None) -> dict[str, tuple[str, ...]]:
+    """Return read-only summary of isolated features and disabled MCP server names."""
+    resolved_servers = local_inventory(cwd, env) if servers is None else servers
+    return {
+        "disabled_features": _ISOLATED_FEATURES,
+        "disabled_mcp_servers": tuple(sorted(resolved_servers)),
+    }
 
 
 async def verify_launcher(launcher, cwd, env, cancel_event):
@@ -332,6 +343,12 @@ def probe_environment(repo: Path, config: RunConfig, live: bool = False, *, incl
         if launcher.version != SUPPORTED_VERSION:
             raise Unavailable("unsupported-cli-version")
         servers = local_inventory(repo, env)
+        summary = isolated_controls_summary(repo, env, servers=servers)
+        report = replace(
+            report,
+            disabled_features=summary["disabled_features"],
+            disabled_mcp_servers=summary["disabled_mcp_servers"],
+        )
         if live:
             async def read_metadata():
                 await verify_launcher(launcher, repo, env, None)

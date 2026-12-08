@@ -68,3 +68,19 @@ class CapabilityTests(IsolatedRepositoryTest):
     def test_private_server_startup_override_is_controller_owned(self):
         key = "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
         self.assertNotIn(key, stage_environment({key.lower(): "0"}))
+
+    def test_probe_reports_isolated_hooks_plugins_and_mcp_servers(self):
+        self.write(
+            self.home / ".codex/config.toml",
+            '[mcp_servers."browseros-neo"]\n'
+            'url = "http://127.0.0.1:9010/mcp"\n\n'
+            "[hooks]\n"
+            'session_start = ["echo test"]\n',
+        )
+        with patch("codex_flow.process._spawn", side_effect=AssertionError("process started")):
+            report = probe_environment(self.repo, self.config)
+        self.assertIsNone(report.failure)
+        self.assertIn("hooks", report.disabled_features)
+        self.assertIn("plugins", report.disabled_features)
+        self.assertEqual(report.disabled_mcp_servers, ("browseros-neo",))
+        self.assertFalse(any("127.0.0.1" in item or "http" in item or "9010" in item for item in report.disabled_mcp_servers))
