@@ -295,7 +295,10 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
                     },),
                 ),
             })
-            await pilot.pause(0.2)
+            for _ in range(30):
+                await pilot.pause(.05)
+                if app.live.state == 'awaiting_approval' and self._log_text(app):
+                    break
 
             inspector_text = self._log_text(app)
             self.assertNotIn('"write_scopes"', inspector_text)
@@ -360,7 +363,10 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
                 'type': 'run',
                 'run': SimpleNamespace(run_id='run-live-1', version=2, events=({'type': 'cancelled'},)),
             })
-            await pilot.pause(0.2)
+            for _ in range(30):
+                await pilot.pause(.05)
+                if app.live.state == 'cancelled' and not app._ui('#ui-cancel').display:
+                    break
             self.assertEqual(app.live.state, 'cancelled')
             self.assertFalse(app._ui('#ui-cancel').display)
             self.assertFalse(app._ui('#ui-pause').display)
@@ -406,7 +412,10 @@ class ActivityUsabilityTest(unittest.IsolatedAsyncioTestCase):
                         backend.events.append(dict(type='run', run=SimpleNamespace(
                             run_id='state-preview', version=version,
                             events=({'type': kind, 'candidate_fingerprint': 'internal-candidate-id'},))))
-                        await pilot.pause(.2)
+                        for _ in range(30):
+                            await pilot.pause(.05)
+                            if expected in ' '.join(self._log_text(app).split()):
+                                break
                         self.assertIn(expected, ' '.join(self._log_text(app).split()))
                         self.assertNotIn('internal-candidate-id', self._log_text(app))
                         for identity in ('#attention', '#inspector'):
